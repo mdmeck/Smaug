@@ -59,6 +59,7 @@ Search the web and research:
 2. **EARNINGS**: Major companies reporting earnings that week, with special focus on tech and semiconductor companies plus any mega-caps that move the S&P 500. Max 12 across the week, empty array if nothing major. Always include the ticker symbol, not just the company name.
 3. **SENTIMENT**: Current pre-market / overnight US market sentiment for today — S&P 500 futures direction and %, VIX level, CNN Fear & Greed index, and any major overnight headlines moving markets.
 4. **BULL/BEAR CASE**: Latest news and analyst commentary relevant to SPY / the S&P 500 today. Build a same-day bull case and bear case, each point under 15 words.
+5. **WATCHLIST NEWS**: First read the trader's tickers with your Supabase connector: `select ticker from watchlist order by sort_order;`. Then search for news on those tickers published in the last 24 hours, and keep only what's material to today's trading: earnings or guidance, analyst upgrades/downgrades or big target changes, M&A, regulatory or legal action, major product or contract news, executive departures, or an outsized pre-market move with a stated cause. Skip routine coverage, recaps, listicles and "stock X is up today" filler. Max 8 items, most important first; an empty array is the right answer on a quiet day — never pad it. Each item needs a real source and URL you actually found; never write one from memory.
 
 Whale Action and Roaring Kitty used to be tasks 5 and 6 here. They are
 whole-market single-name screens, not SPY work, and they now run in their own
@@ -75,6 +76,7 @@ Using your Supabase connector, upsert into `daily_briefs` with conflict target `
 Do not wrap either array in an object (`{"events": [...]}`); the spec pins them as bare arrays and the webapp only tolerates the wrapper as a legacy shape.
 - `sentiment`: `{"tone": "bullish|bearish|neutral", "futures": "e.g. ES +0.3%", "vix": "e.g. 18.6", "fear_greed": "e.g. 62 - Greed", "overnight": "one line on overnight action", "summary": "2 sentences max on the tape's tone"}`
 - `cases`: `{"bull": ["point 1", "point 2", "point 3"], "bear": ["point 1", "point 2", "point 3"], "watch": "single most important thing to watch today, one line"}`
+- `watchlist_news`: a **bare array** — `[{"ticker": "NVDA", "headline": "short, under 12 words", "summary": "what happened and why it matters today, under 30 words", "source": "publisher name", "url": "https://...", "published": "ISO 8601 timestamp", "impact": "high|medium"}]`. `[]` when nothing material happened.
 - `generated_at`: current timestamp — this is when the brief was last refreshed, not the row's original insert time
 
 This table holds exactly one row, overwritten each run. No history is kept.

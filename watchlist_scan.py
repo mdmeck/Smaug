@@ -20,6 +20,7 @@ Usage (needs SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY in env, except --dry-run):
     python watchlist_scan.py                      # normal run
     python watchlist_scan.py --dry-run            # compute and print, write nothing
     python watchlist_scan.py --require-premarket  # no-op on a market holiday
+    python watchlist_scan.py --charts-only        # after the close: chart bars only
 """
 
 import argparse
@@ -45,6 +46,7 @@ NY = ZoneInfo("America/New_York")
 OPEN, CLOSE = time(9, 30), time(16, 0)
 REQUEST_TIMEOUT = 30
 
+# Fallback only: the live list is the `watchlist` table (see load_watchlist).
 # Order and grouping follow the trader's TradingView watchlist. SPX is left out
 # for now (Yahoo calls it ^SPX and has no earnings for it).
 WATCHLIST = [
@@ -65,6 +67,12 @@ MAX_STRIKE_GAP = 0.015  # of price; further than this isn't at the money
 MAX_EXPIRIES = 6      # how far out to look for an ATM strike before giving up
 CONTEXT_DAILY = 40    # bars handed to the routine in `context`
 CONTEXT_WEEKLY = 26
+# Thesis chart bars (watchlist_charts, one row per ticker, overwritten daily)
+CHART_DAILY = 260     # ~1y
+CHART_WEEKLY = 104    # ~2y
+# 1m is 2 days (prior session + today's pre-market): ~1,900 bars with
+# extended hours; Yahoo serves 1m back only ~7 days anyway
+CHART_INTRADAY = {"60": ("60m", "30d"), "15": ("15m", "10d"), "5": ("5m", "5d"), "1": ("1m", "2d")}
 
 
 def _num(v, places=2):
@@ -176,6 +184,77 @@ def named_levels(d, today, premarket):
     return out
 
 
+VP_BINS = 60          # price rows per profile, as the webapp's VRVP
+VP_VALUE_AREA = 0.70  # share of volume the value area holds
+
+
+def volume_profile(rows):
+    """POC / VAH / VAL of [t, o, h, l, c, v] rows, the webapp's
+    thVolumeProfile() in Python: each bar's volume spread evenly over the
+    price rows its high-low touches; the value area grows from the POC,
+    taking the bigger neighbour each step, to 70% of the volume. None when
+    there's too little volume to say."""
+    rs = [r for r in rows if r[5] and r[2] is not None and r[3] is not None]
+    if len(rs) < 3:
+        return None
+    lo, hi = min(r[3] for r in rs), max(r[2] for r in rs)
+    if not hi > lo:
+        return None
+    step = (hi - lo) / VP_BINS
+    tot = [0.0] * VP_BINS
+    for r in rs:
+        a = min(VP_BINS - 1, int((r[3] - lo) / step))
+        b = min(VP_BINS - 1, int((r[2] - lo) / step))
+        per = r[5] / (b - a + 1)
+        for k in range(a, b + 1):
+            tot[k] += per
+    poc = max(range(VP_BINS), key=lambda k: tot[k])
+    a = b = poc
+    acc, total = tot[poc], sum(tot)
+    while acc < total * VP_VALUE_AREA and (a > 0 or b < VP_BINS - 1):
+        below = tot[a - 1] if a > 0 else -1
+        above = tot[b + 1] if b < VP_BINS - 1 else -1
+        if above >= below:
+            b += 1
+            acc += tot[b]
+        else:
+            a -= 1
+            acc += tot[a]
+    return {
+        "poc": _num(lo + (poc + 0.5) * step),
+        "vah": _num(lo + (b + 1) * step),
+        "val": _num(lo + a * step),
+    }
+
+
+def _rth(rows, day=None):
+    """Regular-hours rows (09:30-16:00 ET), optionally of one ET date."""
+    out = []
+    for r in rows or []:
+        t = datetime.fromtimestamp(r[0], NY)
+        if OPEN <= t.time() < CLOSE and (day is None or t.date() == day):
+            out.append(r)
+    return out
+
+
+def volume_levels(chart, last_session):
+    """Two profiles from the chart bars, regular hours only (extended-hours
+    volume is thin and Yahoo reports much of it as zero):
+    - prior day: the last completed session's 5m bars -> dPOC / dVAH / dVAL
+    - composite: the 60m bars' ~20 sessions (30 calendar days) -> cPOC / cVAH / cVAL
+    Returns (candidates for merge_levels, the profiles for `context`)."""
+    profiles = {
+        "prior_day": volume_profile(_rth(chart.get("5"), last_session)),
+        "composite_20d": volume_profile(_rth(chart.get("60"))),
+    }
+    cands = []
+    for key, prefix in (("prior_day", "d"), ("composite_20d", "c")):
+        vp = profiles[key]
+        if vp:
+            cands += [(vp["poc"], f"{prefix}POC"), (vp["vah"], f"{prefix}VAH"), (vp["val"], f"{prefix}VAL")]
+    return cands, profiles
+
+
 def merge_levels(cands, tol):
     """Cluster (price, tag) pairs into levels. Each cluster is measured from
     its first member, so a long ladder of near-neighbors can't chain into one
@@ -274,6 +353,25 @@ def _bars(df, with_volume):
     return rows
 
 
+def chart_bars(tk, d, weekly):
+    """Bars for the Thesis chart, keyed by timeframe. Intraday is epoch
+    seconds and includes pre/post-market. A failed timeframe is just left out:
+    the chart is optional and must never cost the row."""
+    out = {"D": _bars(d.tail(CHART_DAILY), True), "W": _bars(weekly.tail(CHART_WEEKLY), False)}
+    for key, (interval, period) in CHART_INTRADAY.items():
+        try:
+            df = tk.history(period=period, interval=interval, prepost=True, auto_adjust=False)
+            df = df.dropna(subset=["Open", "High", "Low", "Close"])
+            out[key] = [
+                [int(ts.timestamp()), _num(r["Open"]), _num(r["High"]), _num(r["Low"]), _num(r["Close"]),
+                 int(r["Volume"]) if math.isfinite(r["Volume"]) else None]
+                for ts, r in df.iterrows()
+            ]
+        except Exception as e:  # noqa: BLE001 - optional, never fatal
+            print(f"{tk.ticker} {interval} chart bars: {e}", file=sys.stderr)
+    return out
+
+
 def intraday_today(tk, now):
     df = tk.history(period="1d", interval="5m", prepost=True, auto_adjust=False)
     if df.empty:
@@ -308,7 +406,9 @@ def scan_ticker(symbol, now):
         price, price_as_of, source = prev_close, d.index[-1], "close"
 
     weekly = to_weekly(d)
-    cands = [(p, "pivot") for p in swing_pivots(d)] + named_levels(d, today, premarket)
+    chart = chart_bars(tk, d, weekly)
+    vp_cands, profiles = volume_levels(chart, d.index[-1].date())
+    cands = [(p, "pivot") for p in swing_pivots(d)] + named_levels(d, today, premarket) + vp_cands
     support, resistance = split_levels(merge_levels(cands, MERGE_ATR * atr(d)), price)
 
     return {
@@ -324,9 +424,11 @@ def scan_ticker(symbol, now):
         "resistance": resistance,
         "context": {
             "atr14": _num(atr(d)),
+            "volume_profile": profiles,
             "daily": _bars(d.tail(CONTEXT_DAILY), True),
             "weekly": _bars(weekly.tail(CONTEXT_WEEKLY), False),
         },
+        "chart": chart,
         "error": None,
     }
 
@@ -344,6 +446,7 @@ def blank_row(error):
         "support": [],
         "resistance": [],
         "context": None,
+        "chart": None,
         "error": error,
     }
 
@@ -354,10 +457,38 @@ def is_market_day(now):
     return intra is not None and len(intra) > 0
 
 
+def load_watchlist():
+    """[(group, [tickers])] from the `watchlist` table, which the trader edits
+    in the app. Falls back to the built-in WATCHLIST when the table is empty or
+    unreadable (and on --dry-run without credentials), so a wiped or missing
+    table costs the ranking, never the morning sheet."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return WATCHLIST
+    try:
+        resp = requests.get(
+            f"{SUPABASE_URL}/rest/v1/watchlist",
+            headers=_headers(),
+            params={"select": "ticker,grp,sort_order", "user_id": f"eq.{USER_ID}", "order": "sort_order,ticker"},
+            timeout=REQUEST_TIMEOUT,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"{resp.status_code} {resp.reason}: {resp.text}")
+        rows = resp.json()
+    except Exception as e:  # noqa: BLE001 - the fallback list is the point
+        print(f"watchlist table unreadable, using the built-in list: {e}", file=sys.stderr)
+        return WATCHLIST
+    if not rows:
+        return WATCHLIST
+    groups = {}
+    for r in rows:
+        groups.setdefault(r["grp"] or "", []).append(r["ticker"].strip().upper())
+    return list(groups.items())
+
+
 def scan_all(now):
     rows = []
     order = 0
-    for group, tickers in WATCHLIST:
+    for group, tickers in load_watchlist():
         for symbol in tickers:
             try:
                 row = scan_ticker(symbol, now)
@@ -378,6 +509,30 @@ def scan_all(now):
     return rows
 
 
+def write_charts(rows, now):
+    """One watchlist_charts row per ticker, overwritten. Failures are
+    reported and swallowed: the sheet matters more than its chart."""
+    payload = [
+        {"user_id": USER_ID, "ticker": r["ticker"], "as_of": now.isoformat(), "bars": r["chart"]}
+        for r in rows
+        if r.get("chart")
+    ]
+    if not payload:
+        return
+    try:
+        resp = requests.post(
+            f"{SUPABASE_URL}/rest/v1/watchlist_charts",
+            headers=_headers(),
+            params={"on_conflict": "user_id,ticker"},
+            data=json.dumps(payload, allow_nan=False),
+            timeout=REQUEST_TIMEOUT * 2,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"{resp.status_code} {resp.reason}: {resp.text[:300]}")
+    except Exception as e:  # noqa: BLE001
+        print(f"chart bars not written: {e}", file=sys.stderr)
+
+
 def write_rows(rows):
     resp = requests.post(
         f"{SUPABASE_URL}/rest/v1/watchlist_snapshots",
@@ -391,13 +546,40 @@ def write_rows(rows):
         raise RuntimeError(f"{resp.status_code} {resp.reason}: {resp.text}")
 
 
+def refresh_charts(now):
+    """After the close: re-fetch every ticker's chart bars so the Review page
+    has the full session. Touches only watchlist_charts, never the snapshots."""
+    rows = []
+    for _, tickers in load_watchlist():
+        for symbol in tickers:
+            try:
+                tk = yf.Ticker(symbol)
+                d = tk.history(period="2y", interval="1d", auto_adjust=False)
+                # after the close today's bar is complete, so keep it
+                d = d[d.index.tz_convert(NY).date <= now.date()]
+                if d.empty:
+                    raise RuntimeError("no daily bars")
+                rows.append({"ticker": symbol, "chart": chart_bars(tk, d, to_weekly(d))})
+            except Exception as e:  # noqa: BLE001 - one bad name mustn't cost the rest
+                print(f"{symbol}: {e}", file=sys.stderr)
+    print(f"chart bars for {len(rows)} tickers")
+    write_charts(rows, now)
+    return 0 if rows else 1
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="compute and print, write nothing")
     ap.add_argument("--require-premarket", action="store_true", help="exit quietly on a market holiday")
+    ap.add_argument("--charts-only", action="store_true", help="after the close: refresh watchlist_charts only")
     args = ap.parse_args()
 
     now = datetime.now(NY)
+    if args.charts_only:
+        if not is_market_day(now):
+            print("No session today: nothing to refresh.")
+            return 0
+        return refresh_charts(now)
     if args.require_premarket and not is_market_day(now):
         print("No pre-market prints for SPY today: market holiday, nothing to do.")
         return 0
@@ -408,14 +590,15 @@ def main():
 
     if args.dry_run:
         for r in rows:
-            print(json.dumps({k: v for k, v in r.items() if k not in ("context", "user_id")}))
+            print(json.dumps({k: v for k, v in r.items() if k not in ("context", "chart", "user_id")}))
         print("context bytes per row:", max(len(json.dumps(r["context"])) for r in rows))
         return 0
 
     if len(failed) == len(rows):
         print("Every ticker failed: leaving yesterday's rows in place.", file=sys.stderr)
         return 1
-    write_rows(rows)
+    write_rows([{k: v for k, v in r.items() if k != "chart"} for r in rows])
+    write_charts(rows, now)
     return 0
 
 

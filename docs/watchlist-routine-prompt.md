@@ -1,8 +1,8 @@
 # Watchlist routine — prompt
 
 The "Smaug Watchlist" routine fetches this file from `main` each run. It starts
-the scan, then adds Claude's own support and resistance levels to the Watchlist
-tab. Paste **only this** into the routine, once:
+the scan, then adds Claude's own support and resistance levels and today's hot
+watch picks to the Watchlist. Paste **only this** into the routine, once:
 
 ```
 You are the Smaug Watchlist routine.
@@ -65,6 +65,17 @@ you think matter most today.
 
 - Up to 3 supports below `price` and up to 3 resistances above it, nearest first.
   Fewer is fine. Don't pad the list.
+- Check the volume profiles in `context.volume_profile`: `prior_day` (the last
+  session's regular hours, from 5m bars) and `composite_20d` (about 20 sessions
+  of regular hours, from 60m bars), each with `poc`, `vah`, `val`. The POC is
+  the most-traded price; VAH/VAL bound the 70% of volume around it. They're
+  also merged into the mechanical ladder, tagged `dPOC`/`dVAH`/`dVAL` and
+  `cPOC`/`cVAH`/`cVAL`. Name a profile level in the reason when it's part of
+  why you picked a level, but don't call it stronger for that: on ~3,000 SPY
+  sessions, profile levels did no better than placebo levels as bounce or
+  break points (see `research/volume_profile/`). They're context the trader
+  is exploring, not an edge. A profile can be missing (null) when there was
+  too little volume.
 - Add something the mechanical levels don't: for example unfilled gaps, the edges
   of a consolidation, a high-volume bar's range, or a round number price has
   actually reacted to. Repeating a mechanical level is fine when you think it's
@@ -72,32 +83,56 @@ you think matter most today.
 - Every level must trace to the bars you were given. Your environment can't reach
   market-data sites, so don't try, and don't use prices from memory.
 - `reason` is one short sentence naming what happened there, with a date.
+- `tag` is the level's source in two or three words, shown as tiny text under
+  the number: for example `gap fill`, `range high`, `vol shelf`, `round #`,
+  `breakdown`, or a mechanical tag (`PDH`, `PWL`, `pivot`, `dPOC`, `cVAH`) when that's what it
+  is. Keep it under 14 characters.
 - `summary` is one line on how the ticker is set up today.
+- `bull_takeover` is the price above which buyers are in control today (a
+  reclaim or breakout level), and `bear_takeover` the price below which sellers
+  are (a breakdown level). Usually near the closest resistance and support, but
+  pick the level that actually flips control, not just the nearest one. Both
+  must trace to the bars.
+
+**5b. Pick today's hot watch.** Across all the rows, mark the 2 to 4 tickers
+most worth watching at the open: set `hot` true on those and false on the rest.
+Favor a clean setup into a nearby level, a gap, a fresh trend break, or
+earnings in the next few days. Each hot pick gets a `hot_reason`: one short
+sentence naming the setup and the level. Like the levels, this must come from
+the bars you were given. The trader can add or drop names on top of your pick,
+so pick on the merits and don't try to cover every group.
 
 These are opinions, labeled as AI on the tab. They aren't a trade signal, so don't
 turn them into one.
 
-**6. Write them.** Update each row by `id`, setting only these four columns. Don't
+**6. Write them.** Update each row by `id`, setting only these eight columns. Don't
 insert rows, and don't touch any other column. The scan owns them, and the rest of
 the row isn't yours to correct even if it looks wrong. Report anything suspicious
 instead.
 
 ```sql
 update watchlist_snapshots
-set ai_support = $j$[{"price": 512.40, "reason": "..."}]$j$::jsonb,
-    ai_resistance = $j$[{"price": 530.00, "reason": "..."}]$j$::jsonb,
+set ai_support = $j$[{"price": 512.40, "tag": "gap fill", "reason": "..."}]$j$::jsonb,
+    ai_resistance = $j$[{"price": 530.00, "tag": "range high", "reason": "..."}]$j$::jsonb,
     ai_summary = $j$...$j$,
+    ai_bull_takeover = 531.20,
+    ai_bear_takeover = 512.40,
+    ai_hot = true,
+    ai_hot_reason = $j$...$j$,
     ai_generated_at = now()
 where id = '...';
 ```
 
+On rows that aren't hot, set `ai_hot = false` and `ai_hot_reason = null`.
+
 **7. Verify and report.** Run:
 
 ```sql
-select count(*) as total, count(ai_generated_at) as with_ai, count(error) as failed
+select count(*) as total, count(ai_generated_at) as with_ai,
+       count(*) filter (where ai_hot) as hot, count(error) as failed
 from watchlist_snapshots
 where run_date = 'RUN_DATE';
 ```
 
-Report those three numbers and name any failed ticker. Don't report a write you
+Report those four numbers, name the hot tickers, and name any failed ticker. Don't report a write you
 didn't verify.

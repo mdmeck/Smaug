@@ -31,7 +31,7 @@ in the app.
 Text is one ramp, applied by descending importance — headings, body, labels,
 disclaimer:
 
-`ink 0.95` → `body 0.92` → `muted 0.85` → `dim 0.6` → `faint 0.55` → `ghost 0.45`
+`ink 0.95` → `body 0.92` → `muted 0.85` → `dim 0.7` → `faint 0.64` → `ghost 0.6`, plus `rule 0.45` for lines only (see Contrast)
 
 Accents:
 
@@ -125,3 +125,150 @@ to make it hold real data:
 
 Everything else — colors, type scale, spacing, radii, the four motifs above — is
 the source verbatim.
+
+## New UI: the paper
+
+The Morning Brief renders `MorningBriefNew`, and that page is deliberately *not* `B`. It's styled as a broadsheet
+front page with its own `N` token object in `App.jsx`:
+
+- **Paper**: a night edition, a warm charcoal sheet (`#1c1b18`) on the app
+  canvas with cream ink (`#efe8d8`) and dark hairlines (`#3e3b34`). Green
+  (`#7cc495`) and red (`#e07062`) are ink colors for bull/bear and red folder,
+  never fills. A light edition was tried first and dropped: the trader wants
+  the app dark throughout.
+- **Type**: UnifrakturMaguntia for the masthead only; Playfair Display for
+  headlines, the deck, the bull/bear heads and the pull quote; Source Serif 4
+  for body and listings. Labels are small caps with wide tracking (`nKicker`),
+  the paper's stand-in for the eyebrow.
+- **Structure**: masthead between a double rule and a single rule; sections
+  open on a 3px rule; columns separate with 1px column rules; today's calendar
+  is dotted-leader listings; WATCH is a centered pull quote between rules.
+- **Headline**: the routine's `overnight` line up to its first semicolon, with
+  the remainder as the deck. Nothing is reworded on the page.
+- **Staleness**: the edition line turns red ("Late edition") when the brief
+  isn't today's.
+
+The ranked watchlist moved to the **Watchlist** page, which stays in `B`. Old
+UI is unchanged and still follows everything above this section.
+
+## New UI: watchlist, charts, review
+
+**Navigation.** Flat: Morning Brief, Dashboard, Watchlist, Chart, then Recap
+(Journal). Review has no sidebar entry: it's reached from the Watchlist's
+Review card and Chart's REVIEW › button, and Chart stays highlighted while
+it's open (`NAV_PARENT`). There are no daily check-off rings: Morning Brief's
+and Review's went first, then Journal's (and its NO TRADES TODAY button) in
+Dec 2026.
+
+**One way to open a ticker.** The Watchlist is a single compact table: clicking
+a row opens that ticker's panel (the full level ladder and its chart) under
+the row. Don't add view toggles or chart buttons that duplicate it; a
+Compact/Full switch and a CHART button were removed for exactly that. Its two likely next
+steps, Plan (Chart) and Review, sit centered in the card's own header
+row, between the title and the scan/add controls, never in a row of their
+own above the card (that left a band of dead space). These replaced Start
+Thesis.
+
+**Next-step buttons** (`NextStepBtn`, styles in `.smg-next`) mark a page's
+likely next step. Each is a small action card: a line icon, a mono label, one
+line of state (Plan: "3 of 16 planned"), a › that nudges right on hover, and
+optionally a 2px progress bar along the bottom that fills, then turns green
+when done. Only the timely one is `hot` (Plan before noon ET, Review from noon: a plan not written by then is too late to matter):
+an ember gradient edge, amber into red like the logo's fire, over a faint
+warm wash. The other is a neutral outline. Hover lifts it 1px; nothing
+animates on its own. Tried and dropped: a solid amber pill with a glow
+(shouted over the data), then a flat amber tint (dull). Keep them to one pair
+per page; every other control stays a `wbBtn` outline.
+
+**One chart: `SmaugChart`.** Every price chart in the New UI is this
+component: a TradingView-style toolbar (title, `1W 1D 1h 15m 5m`, an
+*Indicators* menu with eye toggles, then a slot for the page's own buttons)
+over `ThLevelsChart`. Don't build another chart; pass `right`, `title`,
+`timeframes` or controlled `tf`/`inds` instead. It carries its own palette,
+`TH_CHART` (TradingView's dark theme, hex/rgba because it's canvas), which is
+a third palette alongside `B` and `T` on purpose: it should look like the
+charts the trader already uses. Conventions:
+
+- AI levels dashed, the trader's levels solid. Lines are bold only on 1m, 5m
+  and 15m; on longer timeframes they're thin, or they swamp the candles. No
+  line titles on the chart (they spilled over candles); prices sit on the
+  axis.
+- Pre- and post-market are a faint blue band (`extShade`).
+- EMA 9/21 both take the trend's color: green while the 9 is above the 21,
+  red below; the 21 at half strength.
+- Timeframe and indicators are remembered and shared across pages
+  (`useChartPrefs`). Starting windows: 52 weekly bars, 75 daily, a week on 1h.
+- Intraday bars go through `cleanPrints()`, which clamps bad after-hours
+  prints that would otherwise draw wicks across the chart.
+- Review adds a 1m timeframe, read from `intraday_bars`.
+
+**Watchlist groups.** Benchmark, Favorite, Primary, Backup (`tier`), picked
+from a dropdown on each row, shown as sections in that order. Hot isn't a
+section: today's hot names (🔥 column) sort to the top of their own group.
+**RS** is the day change minus the benchmark's (the first Benchmark, else
+SPY), in points.
+
+**Magnitude, not hue.** Chg, RS and the Weekly/Daily sparklines show size by
+opacity (0.4 at zero to solid at a cap) and, for numbers, weight (bold near
+the cap). The red and green themselves never change. Blending toward gray
+with `color-mix()` was tried and dropped: the gray's blue cast turned faint
+reds mauve. Caps are `WL_CAP` (±3% day change, ±3 RS points, ±30% weekly,
+±15% daily).
+
+**Levels are a price ladder.** Wherever support and resistance sit side by
+side (the thesis panel, the v2 plan strip, Review), they read
+`S3 S2 S1 │ price │ R1 R2 R3`: price rises left to right, and the next level
+each way (S1, R1) is next to the reference price. The middle column is the
+morning scan's price (labeled AM on Review). Under each level is its signed
+distance from that price in points (`−3.47`), and the level's source moves to
+the tooltip. Farther rungs fade (`TH_RUNG_FADE`: 1 / 0.85 / 0.7), opacity
+only, like the Chg column. Storage and input keep S1 = nearest; only the
+screen order is mirrored. A list that shows only one level per side (the
+watchlist row's S1 / R1) stays as it is.
+
+**× means remove, Close means close.** On the watchlist, × only removes a
+ticker (and asks REMOVE? first). Panels and charts close with a labeled
+Close button, never an ×.
+
+**Chart** (named Watchlist v2 until Dec 2026) is one slide per ticker: a header with the plan strip, the
+chart filling the rest of the window, and the ticker list plus indicator list
+on the right. The strip has two rows, like the Watchlist panel: AI
+(read-only, tagged in purple; dashed on the chart) and YOU (inputs; solid on
+the chart). USE AI ↓ copies the AI row into your empty fields. Every column
+uses the same fixed row heights (`PS_H`) so the rows line up across groups.
+
+**AI suggestions never sit inside your fields.** Showing the AI's values as
+placeholders was tried: raised to `muted` for contrast, they read as values
+already entered ("are these the AI's or mine?"). An AI value gets its own
+row or cell with an AI tag; an empty input shows only `—`.
+
+**Review** shows the morning's plan graded against the session on the 1m
+chart. Where the trader saved no level, it shows that morning's AI level
+tagged AI.
+
+## Contrast
+
+Measured against WCAG 2 (4.5:1 for body text, 3:1 for text 18px+ or bold
+14px+ and for graphics), on `surface` unless noted. An audit in December 2026
+found `ghost` (2.5), `faint` (3.8), the faded Chg/RS numbers (2.1), the chart
+axis (4.1), the active-timeframe blue (3.5) and the old sidebar's inactive
+items (3.6) short, and these values replaced them:
+
+| Color | Ratio | Note |
+|---|---|---|
+| `ink` / `body` / `muted` | 16.0 / 14.6 / 11.7 | unchanged |
+| `dim` `oklch(0.7 0.01 260)` | 6.9 | was 0.6 |
+| `faint` `oklch(0.64 0.01 260)` | 5.5 | was 0.55 |
+| `ghost` `oklch(0.6 0.008 260)` | 4.7 | was 0.45 |
+| `rule` `oklch(0.45 0.008 260)` | 2.5 | the old `ghost`, kept for lines and guides only |
+| accents (`green`, `red`, `amber`, `blue`, `purple`) | 6.8–9.4 | unchanged |
+| Chg/RS at the smallest move (red at 0.78 opacity) | 4.5 | fade floor was 0.4 |
+| sparklines at the smallest move (0.55 opacity) | ~3 | graphics, so 3:1 |
+| chart `axis` `#9598a1` on `#1a1b1f` | 6.0 | was TradingView's `#787b86` |
+| chart `active` `#5b8cff` (selected timeframe) | 5.4 | was `#2962ff`; the MACD line keeps it |
+| AI value at the farthest rung (`muted` at 0.7, on `sunken`) | 6.3 | v2 strip and panel AI rows |
+| old UI `T.faint` `#8F8F8F` on `T.bg` | 5.7 | was `#6E6E6E` |
+
+Rules: no text below `ghost`; `rule` is never text. Faded numbers keep 0.78
+opacity at least. Check a new color with the WCAG formula before using it
+for text, and add it here.

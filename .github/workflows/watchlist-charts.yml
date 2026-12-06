@@ -1,0 +1,44 @@
+name: Watchlist charts (after close)
+
+# Refreshes watchlist_charts with the full session's bars so Recap → Review
+# can grade the morning's thesis against what price actually did. Its own
+# workflow so a yfinance failure here can't touch the morning scan or the
+# pipeline.
+#
+# Actions' own `schedule` runs late (see lab-runner.yml), which doesn't matter
+# here: anything after the 16:00 ET close works. 21:30 UTC is 16:30 EST and
+# 17:30 EDT. A late-running cron that slips past midnight UTC would still read
+# the right ET session date.
+on:
+  schedule:
+    - cron: "30 21 * * 1-5"
+  workflow_dispatch: {}   # manual "Run workflow" button
+
+concurrency:
+  group: watchlist-charts
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install yfinance pandas requests
+
+      - name: Refresh chart bars
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python watchlist_scan.py --charts-only
