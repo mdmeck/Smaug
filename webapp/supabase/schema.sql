@@ -140,6 +140,10 @@ create table if not exists daily_briefs (
 
 alter table daily_briefs add column if not exists whales jsonb;
 alter table daily_briefs add column if not exists squeezes jsonb;
+-- material news on the trader's `watchlist` tickers, last ~24h, written by the
+-- brief routine: [{ticker, headline, summary, source, url, published, impact}].
+-- Shown as the Watchlist Wire on the New UI brief.
+alter table daily_briefs add column if not exists watchlist_news jsonb;
 
 alter table daily_briefs enable row level security;
 
@@ -796,7 +800,8 @@ create table if not exists watchlist_snapshots (
   -- recent bars for the routine, whose environment blocks market-data sites:
   -- {atr14, daily: [[date,o,h,l,c,v]...], weekly: [[date,o,h,l,c]...]}
   context jsonb,
-  -- nearest first, up to 3 each: [{price, reason}]. An opinion, not a formula:
+  -- nearest first, up to 3 each: [{price, tag, reason}], `tag` a short source
+  -- label ("gap fill", "PDH"). An opinion, not a formula:
   -- they can move between runs and aren't reproducible, unlike the columns above.
   ai_support jsonb,
   ai_resistance jsonb,
@@ -817,6 +822,159 @@ create policy "watchlist_snapshots_owner_all"
   for all
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
+
+-- The routine's pick for today's hot watch, with a one-line why. Same writer
+-- split as the other `ai_*` columns: the routine sets them, the scan never
+-- sends them. Added after the table existed, hence the alters.
+alter table watchlist_snapshots add column if not exists ai_hot boolean;
+alter table watchlist_snapshots add column if not exists ai_hot_reason text;
+-- the routine's takeover levels: above ai_bull_takeover bulls have control,
+-- below ai_bear_takeover bears do. Shown as the AI row on the Thesis page.
+alter table watchlist_snapshots add column if not exists ai_bull_takeover double precision;
+alter table watchlist_snapshots add column if not exists ai_bear_takeover double precision;
+
+-- Bars for the Thesis page's chart, which draws the plan's levels. One row per
+-- ticker, overwritten by each morning scan: intraday bars are ~100KB a ticker,
+-- and keeping them per day in watchlist_snapshots would grow by ~400MB a year
+-- for a chart that only ever shows the latest. `bars` is keyed by timeframe:
+--   D: [[date, o, h, l, c, v]...] ~1y      W: [[date, o, h, l, c]...] ~2y
+--   60 / 15 / 5: [[epoch_seconds, o, h, l, c, v]...] ~30d / ~10d / ~5d,
+--   pre- and post-market included.
+create table if not exists watchlist_charts (
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  ticker text not null,
+  as_of timestamptz not null default now(),
+  bars jsonb not null,
+  primary key (user_id, ticker)
+);
+
+alter table watchlist_charts enable row level security;
+
+create policy "watchlist_charts_owner_all"
+  on watchlist_charts
+  for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+-- The watchlist itself: which tickers watchlist_scan.py scans, and the
+-- trader's ranking of them. Edited from the app (Morning Brief, New UI), read
+-- by the scan with the service-role key. The scan falls back to its built-in
+-- list when this is empty, so an accidental wipe can't stop the morning sheet.
+--
+-- `tier` is the standing rank: benchmark is the market reference (SPY, QQQ;
+-- the first one is what the app's RS column measures against), favorite the
+-- names the trader likes best, primary what they actually trade, backup the
+-- bench. Live DBs created before benchmark/favorite need the check widened:
+--   alter table watchlist drop constraint watchlist_tier_check;
+--   alter table watchlist add constraint watchlist_tier_check
+--     check (tier in ('benchmark', 'favorite', 'primary', 'backup'));
+-- `hot_override` is the trader's call on today's hot
+-- watch and applies only on `hot_override_date`, so it expires overnight with
+-- no cleanup: 'hot' adds a name the routine didn't pick, 'not' drops one it did.
+create table if not exists watchlist (
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  ticker text not null,
+  grp text not null default '',
+  sort_order integer not null default 0,
+  tier text not null default 'primary' check (tier in ('benchmark', 'favorite', 'primary', 'backup')),
+  hot_override text check (hot_override in ('hot', 'not')),
+  hot_override_date date,
+  note text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (user_id, ticker)
+);
+
+alter table watchlist enable row level security;
+
+create policy "watchlist_owner_all"
+  on watchlist
+  for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+-- The trader's per-ticker game plan for the day (Thesis page, New UI): trend
+-- reads, the takeover levels that flip control, three supports and
+-- resistances, and notes. One row per ticker per day, kept, so a plan can be
+-- read back against how the day went. Hand-entered; the page offers the scan's
+-- trends and levels as suggestions but only stores what the trader accepts.
+create table if not exists watchlist_plans (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  plan_date date not null,
+  ticker text not null,
+  htf_trend text check (htf_trend in ('bullish', 'bearish', 'ranging')),
+  ltf_trend text check (ltf_trend in ('bullish', 'bearish', 'ranging')),
+  -- above bull_takeover the bulls have control; below bear_takeover the bears do
+  bull_takeover double precision,
+  bear_takeover double precision,
+  s1 double precision,  -- nearest support first
+  s2 double precision,
+  s3 double precision,
+  r1 double precision,  -- nearest resistance first
+  r2 double precision,
+  r3 double precision,
+  notes text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- true when the trader passed on this ticker today (Skip on the Thesis page);
+-- editing the plan afterwards clears it. Added after the table, hence the alter.
+alter table watchlist_plans add column if not exists skipped boolean not null default false;
+
+create unique index if not exists watchlist_plans_user_day_ticker_key
+  on watchlist_plans (user_id, plan_date, ticker);
+
+alter table watchlist_plans enable row level security;
+
+create policy "watchlist_plans_owner_all"
+  on watchlist_plans
+  for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+-- The end-of-day review of that plan (Recap → Review, New UI), on the same
+-- row so a plan and how it went are read together. outcome: played_out /
+-- partial / diverged / no_trigger. A ticker traded without a plan gets a row
+-- holding only review fields. Level grades (touched/held/broke) are computed
+-- in the page from the day's bars, so they aren't stored.
+alter table watchlist_plans add column if not exists outcome text
+  check (outcome in ('played_out', 'partial', 'diverged', 'no_trigger'));
+alter table watchlist_plans add column if not exists missed_trade text;
+alter table watchlist_plans add column if not exists divergence text;
+alter table watchlist_plans add column if not exists lesson text;
+alter table watchlist_plans add column if not exists reviewed_at timestamptz;
+
+-- Manual checkmarks for the sidebar's daily todos. Unused since Dec 2026, when
+-- the app dropped its check-off rings; kept so the history isn't lost.
+create table if not exists daily_checklist (
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  day date not null,
+  item text not null,
+  done_at timestamptz not null default now(),
+  primary key (user_id, day, item)
+);
+
+alter table daily_checklist enable row level security;
+
+create policy "daily_checklist_owner_all"
+  on daily_checklist
+  for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+-- Seed with the list watchlist_scan.py used to hardcode, all primary. Safe to
+-- re-run: existing rows (and the trader's tiers) are left alone.
+insert into watchlist (user_id, ticker, grp, sort_order)
+select 'c0b48756-5f94-4862-886a-8ecdb7099ef6', t.ticker, t.grp, t.ord
+from (values
+  ('TSLA', 'Tech', 0), ('AAPL', 'Tech', 1), ('NFLX', 'Tech', 2), ('INTC', 'Tech', 3),
+  ('MSFT', 'Tech', 4), ('AMZN', 'Tech', 5), ('GOOG', 'Tech', 6), ('SPCX', 'Tech', 7),
+  ('NVDA', 'Semis', 8), ('AMD', 'Semis', 9), ('MU', 'Semis', 10), ('PLTR', 'Semis', 11),
+  ('SMH', 'Indices', 12), ('SPY', 'Indices', 13), ('QQQ', 'Indices', 14), ('USO', 'Indices', 15)
+) as t(ticker, grp, ord)
+on conflict (user_id, ticker) do nothing;
 
 
 -- =====================================================================
