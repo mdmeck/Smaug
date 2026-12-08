@@ -120,6 +120,7 @@ The same test (2026-10-29, `scripts/indicator_research.py` on the `indicator-res
 - No single feature bucket beat its year's base by 3+ points in more than 6 of 11 years.
 - Greedy 3-condition rule searches trained on 2016–2020 or 2016–2023 reached ~32–34% in-sample and scored at or below random on the later years.
 - The routine's long list (`ema_spread_bps > 4.5`, `rsi14 <= 73`, `dist_vwap_bps <= 20`) scored 26.6% vs 25.9% before the discovery window.
+- At 3× width ($1.50 stop / $4.50 target, same decade), retests were still at the random base. That long list hit 22.5% vs 17.1% random and beat the base in all 11 years (+1 to +10 points). But 22.5% is below the 25% a 1:3 trade needs to break even, before option costs, and an uptrend filter on SPY likely just picks up the index's drift. Treat it as a mild trend tilt, not an edge, and don't change the graded width to chase it.
 
 A random entry wins ~25% of the time at 1:3, which is the driftless 1/(1+3) value. On SPY 1-minute bars these price-derived features don't move that number reliably. So:
 - **`confidence` stays `low`** for every rule list, and `summary` must not describe any rule as having an out-of-sample edge. A good week of Auto grades is not evidence; over ten years, weeks like that come and go on their own.
