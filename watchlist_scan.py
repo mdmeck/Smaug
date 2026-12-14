@@ -72,7 +72,8 @@ CHART_DAILY = 260     # ~1y
 CHART_WEEKLY = 104    # ~2y
 # 1m is 2 days (prior session + today's pre-market): ~1,900 bars with
 # extended hours; Yahoo serves 1m back only ~7 days anyway
-CHART_INTRADAY = {"60": ("60m", "30d"), "15": ("15m", "10d"), "5": ("5m", "5d"), "1": ("1m", "2d")}
+# 15m reaches back 14 calendar days so the composite profile has 10 sessions
+CHART_INTRADAY = {"60": ("60m", "30d"), "15": ("15m", "14d"), "5": ("5m", "5d"), "1": ("1m", "2d")}
 
 
 def _num(v, places=2):
@@ -186,6 +187,17 @@ def named_levels(d, today, premarket):
 
 VP_BINS = 60          # price rows per profile, as the webapp's VRVP
 VP_VALUE_AREA = 0.70  # share of volume the value area holds
+# Low-volume gaps: a valley between two shelves. A row is thin when it holds
+# under VP_GAP_SHARE of the lesser of the busiest rows within VP_GAP_WINDOW
+# rows above and below it; at least VP_GAP_MIN_BINS thin rows in a row make a
+# gap. Measured against the neighbouring shelves, not the POC, because a gap
+# can sit between two quiet shelves far from the POC: SPY's 704-714 on
+# 2026-12-10 was 3-8% of POC volume between shelves at 13-24%, and price ran
+# straight through it once 714.55 broke.
+VP_GAP_SHARE = 0.5
+VP_GAP_WINDOW = 10
+VP_GAP_MIN_BINS = 3
+VP_COMPOSITE_SESSIONS = 10
 
 
 def volume_profile(rows):
@@ -209,6 +221,31 @@ def volume_profile(rows):
         for k in range(a, b + 1):
             tot[k] += per
     poc = max(range(VP_BINS), key=lambda k: tot[k])
+
+    def is_thin(k):
+        below = tot[max(0, k - VP_GAP_WINDOW):k]
+        above = tot[k + 1:k + 1 + VP_GAP_WINDOW]
+        return bool(below and above) and tot[k] < VP_GAP_SHARE * min(max(below), max(above))
+
+    thin = [is_thin(k) for k in range(VP_BINS)]
+    gaps, k = [], 0
+    while k < VP_BINS:
+        if not thin[k]:
+            k += 1
+            continue
+        start = k
+        while k < VP_BINS and thin[k]:
+            k += 1
+        if gaps and start - gaps[-1][1] <= 2:  # one busier row doesn't split a gap
+            gaps[-1][1] = k
+        else:
+            gaps.append([start, k])
+    gaps = [
+        {"lo": _num(lo + a * step), "hi": _num(lo + b * step)}
+        for a, b in gaps
+        # thin rows next to the range's edge are a tail, not a gap
+        if b - a >= VP_GAP_MIN_BINS and a > 1 and b < VP_BINS - 1
+    ]
     a = b = poc
     acc, total = tot[poc], sum(tot)
     while acc < total * VP_VALUE_AREA and (a > 0 or b < VP_BINS - 1):
@@ -224,6 +261,7 @@ def volume_profile(rows):
         "poc": _num(lo + (poc + 0.5) * step),
         "vah": _num(lo + (b + 1) * step),
         "val": _num(lo + a * step),
+        "gaps": gaps,
     }
 
 
@@ -238,17 +276,28 @@ def _rth(rows, day=None):
 
 
 def volume_levels(chart, last_session):
-    """Two profiles from the chart bars, regular hours only (extended-hours
-    volume is thin and Yahoo reports much of it as zero):
+    """Two profiles from the chart bars, regular hours only (Yahoo reports
+    extended-hours volume as zero):
     - prior day: the last completed session's 5m bars -> dPOC / dVAH / dVAL
-    - composite: the 60m bars' ~20 sessions (30 calendar days) -> cPOC / cVAH / cVAL
-    Returns (candidates for merge_levels, the profiles for `context`)."""
+    - composite: the last VP_COMPOSITE_SESSIONS sessions of 15m bars ->
+      cPOC / cVAH / cVAL. 15m, not 60m: an hourly bar spreads its volume over
+      the hour's whole range and smears the shelves. Ten sessions matches the
+      strategy's 1H lookback.
+    Each also lists its low-volume gaps. Returns (candidates for
+    merge_levels, the profiles)."""
+    rth15 = [r for r in _rth(chart.get("15")) if datetime.fromtimestamp(r[0], NY).date() <= last_session]
+    days = sorted({datetime.fromtimestamp(r[0], NY).date() for r in rth15})[-VP_COMPOSITE_SESSIONS:]
     profiles = {
         "prior_day": volume_profile(_rth(chart.get("5"), last_session)),
-        "composite_20d": volume_profile(_rth(chart.get("60"))),
+        "composite_10d": volume_profile([r for r in rth15 if datetime.fromtimestamp(r[0], NY).date() in days]),
     }
+    if profiles["composite_10d"]:
+        profiles["composite_10d"]["sessions"] = len(days)
+    # one session's gaps are cents wide and mean nothing; only the composite's count
+    if profiles["prior_day"]:
+        profiles["prior_day"].pop("gaps", None)
     cands = []
-    for key, prefix in (("prior_day", "d"), ("composite_20d", "c")):
+    for key, prefix in (("prior_day", "d"), ("composite_10d", "c")):
         vp = profiles[key]
         if vp:
             cands += [(vp["poc"], f"{prefix}POC"), (vp["vah"], f"{prefix}VAH"), (vp["val"], f"{prefix}VAL")]
@@ -343,6 +392,35 @@ def next_earnings(tk, today):
         return None
 
 
+UNVOLUMED_JUMP = 0.03  # see clip_unvolumed()
+
+
+def clip_unvolumed(df):
+    """Yahoo reports zero volume on every pre- and post-market bar, and some of
+    those carry absurd wicks (SPY 1h bars with highs of 769.90 and lows of
+    673.97 on a ~720 day, in Dec 2026). So a zero-volume bar loses its wicks:
+    high/low become max/min(open, close). Regular-hours bars, which always
+    have volume, are left alone.
+
+    A few also have a bad open or close (a 15m bar closing at 684.82 between
+    bars at 733). Those are caught against the median close of the 7 bars
+    around them, which one bad print can't move: an open or close more than
+    UNVOLUMED_JUMP from it takes the median instead."""
+    if df.empty or "Volume" not in df:
+        return df
+    df = df.copy()
+    dead = df["Volume"].fillna(0) <= 0
+    ref = df["Close"].rolling(7, center=True, min_periods=1).median()
+    for col in ("Open", "Close"):
+        bad = dead & ((df[col] / ref - 1).abs() > UNVOLUMED_JUMP)
+        df.loc[bad, col] = ref[bad]
+    body_hi = df[["Open", "Close"]].max(axis=1)
+    body_lo = df[["Open", "Close"]].min(axis=1)
+    df.loc[dead, "High"] = body_hi[dead]
+    df.loc[dead, "Low"] = body_lo[dead]
+    return df
+
+
 def _bars(df, with_volume):
     rows = []
     for ts, r in df.iterrows():
@@ -361,7 +439,7 @@ def chart_bars(tk, d, weekly):
     for key, (interval, period) in CHART_INTRADAY.items():
         try:
             df = tk.history(period=period, interval=interval, prepost=True, auto_adjust=False)
-            df = df.dropna(subset=["Open", "High", "Low", "Close"])
+            df = clip_unvolumed(df.dropna(subset=["Open", "High", "Low", "Close"]))
             out[key] = [
                 [int(ts.timestamp()), _num(r["Open"]), _num(r["High"]), _num(r["Low"]), _num(r["Close"]),
                  int(r["Volume"]) if math.isfinite(r["Volume"]) else None]
@@ -376,7 +454,8 @@ def intraday_today(tk, now):
     df = tk.history(period="1d", interval="5m", prepost=True, auto_adjust=False)
     if df.empty:
         return None
-    df = df.dropna(subset=["High", "Low", "Close"])
+    # premarket is all zero-volume, so PMH/PML are read off candle bodies
+    df = clip_unvolumed(df.dropna(subset=["Open", "High", "Low", "Close"]))
     df.index = df.index.tz_convert(NY)
     return df[df.index.date == now.date()]
 
@@ -422,6 +501,9 @@ def scan_ticker(symbol, now):
         "option": option_quote(tk, price, today),
         "support": support,
         "resistance": resistance,
+        # also in `context` for the routine; its own column so pages can read
+        # it without pulling the bars
+        "volume_profile": profiles,
         "context": {
             "atr14": _num(atr(d)),
             "volume_profile": profiles,
@@ -445,6 +527,7 @@ def blank_row(error):
         "option": None,
         "support": [],
         "resistance": [],
+        "volume_profile": None,
         "context": None,
         "chart": None,
         "error": error,

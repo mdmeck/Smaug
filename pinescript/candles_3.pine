@@ -1,5 +1,6 @@
 // 3-candle patterns — static fragment, fetched verbatim by the daily routine.
-// Only ever labeled on the current/forming candle (barstate.islast).
+// Labeled on the last 3 closed candles only (never the forming one, whose
+// pattern flickers tick to tick), redrawn on the newest bar.
 // NOTE: classic morning/evening star definitions rely on overnight gaps
 // between candles, which are rare on a continuous 1-min RTH chart like SPY.
 // These use a gap-free, body-size-based approximation instead — noted in
@@ -38,8 +39,13 @@ else if c3_isThreeCrows
     c3_isBearish := true
 
 c3_atr = ta.atr(14)
-var label c3_lbl = na
+var c3_lbls = array.new_label()
 if barstate.islast
-    label.delete(c3_lbl)
-    if c3_code != ""
-        c3_lbl := label.new(bar_index, c3_isBearish ? high + c3_atr * 3 : low - c3_atr * 3, text=c3_code, style=c3_isBearish ? label.style_label_down : label.style_label_up, color=color.gray, textcolor=color.white, size=size.tiny, tooltip=c3_tip)
+    for c3_l in c3_lbls
+        label.delete(c3_l)
+    array.clear(c3_lbls)
+    // a forming candle is skipped; once the session is over the last bar counts
+    c3_from = barstate.isconfirmed ? 0 : 1
+    for c3_k = c3_from to c3_from + 2
+        if c3_code[c3_k] != ""
+            array.push(c3_lbls, label.new(bar_index - c3_k, c3_isBearish[c3_k] ? high[c3_k] + c3_atr * 3 : low[c3_k] - c3_atr * 3, text=c3_code[c3_k], style=c3_isBearish[c3_k] ? label.style_label_down : label.style_label_up, color=c3_code[c3_k] == "DJ" ? color.gray : c3_isBearish[c3_k] ? color.new(color.red, 55) : color.new(color.green, 55), textcolor=color.white, size=size.tiny, tooltip=c3_tip[c3_k]))

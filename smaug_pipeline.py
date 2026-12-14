@@ -1289,17 +1289,37 @@ def _rules_hold(feats, rules):
     return out
 
 
+def _setups(side):
+    """A side is one and-ed rule list (the original format) or a list of named
+    setups [{"name", "rules"}] that fires when ANY setup holds. Returns
+    [(name or None, rules)]. Mirrors ruleSetups() in the webapp."""
+    if not isinstance(side, list) or not side:
+        return []
+    if all(isinstance(x, dict) and isinstance(x.get("rules"), list) for x in side):
+        return [(x.get("name") or f"setup {i + 1}", x["rules"]) for i, x in enumerate(side)]
+    return [(None, side)]
+
+
 def derive_signals(feats, rules):
-    """(ts, direction) for every L/S the indicator prints in one session.
-    Edge-triggered like markers.pine and deriveSignals() in the webapp: a
-    signal is the bar where a rule list BECOMES true, not every bar it stays
-    true."""
+    """(ts, direction, setup) for every L/S the indicator prints in one
+    session. Edge-triggered like markers.pine and deriveSignals() in the
+    webapp: a signal is the bar where a side BECOMES true, not every bar it
+    stays true. A side is on when any of its setups holds, and the edge is on
+    the side as a whole (Pine: longEntry = setupA or setupB); `setup` names
+    the first setup holding on the signal bar (None for a plain rule list)."""
     sigs = []
     for key, direction in (("long_entry", "Long"), ("short_entry", "Short")):
-        on = _rules_hold(feats, rules.get(key))
+        setups = [(name, _rules_hold(feats, r)) for name, r in _setups(rules.get(key))]
+        if not setups:
+            continue
+        on = pd.Series(False, index=feats.index)
+        for _, held in setups:
+            on |= held
         edge = on & ~on.shift(1, fill_value=False)
-        sigs.extend((ts, direction) for ts in feats.index[edge])
-    return sorted(sigs)
+        for ts in feats.index[edge]:
+            name = next(n for n, held in setups if held.loc[ts])
+            sigs.append((ts, direction, name))
+    return sorted(sigs, key=lambda x: (x[0], x[1]))
 
 
 def _first_touch_dollars(path, entry, direction, stop, target):
@@ -1348,7 +1368,7 @@ def auto_grade_latest_session(bars, feats, model):
     rth = (mod >= 9 * 60 + 30) & (mod < 16 * 60)
     rth_bars = day[rth]
     rows = []
-    for ts, direction in derive_signals(feats.loc[day.index], model["rules"]):
+    for ts, direction, setup in derive_signals(feats.loc[day.index], model["rules"]):
         if ts not in rth_bars.index:
             continue  # premarket signal — not a tradeable 0DTE entry
         path = rth_bars[rth_bars.index > ts]
@@ -1372,6 +1392,7 @@ def auto_grade_latest_session(bars, feats, model):
             "quality": quality,
             "strategy": AUTO_STRATEGY,
             "notes": (f"Auto-graded {direction} signal at {ts:%H:%M} ET · "
+                      + (f'setup "{setup}" · ' if setup else "") +
                       f"fill {entry:.2f} (next open) · {outcome} · "
                       f"model {model.get('generated_at')}"),
         })

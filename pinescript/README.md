@@ -8,13 +8,14 @@ Concatenate raw fetches of these files, in this exact order, each preceded by a 
 
 1. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/header.pine` — `//@version=5` + the one `indicator()` declaration. Must be first; the version pragma cannot have anything before it.
 2. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/rsi_9_21.pine`
-3. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/candles_1.pine`
-4. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/candles_2.pine`
-5. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/candles_3.pine`
-6. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/structure.pine` — swing pivots, BOS, CHoCH. Must come *before* the generated block, which consumes its `st_*` values.
-7. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/retest.pine` — short-side break-and-retest of the OR15 high / prior-day low. Also before the generated block, which consumes `rt_retestShort`.
-8. **Generated block** (not a file here) — `input.float`/`input.int` per rule threshold, feature recomputation, and `longEntry`/`shortEntry`/`exitSignal` boolean definitions. See the "PineScript generation" section of `docs/smaug-project-knowledge.md`.
-9. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/markers.pine` — must be last; it references `longEntry`/`shortEntry`/`exitSignal`, which only exist once step 8 defines them (Pine requires definition-before-use). It also converts those three from state to edge triggers **and gates them on `barstate.isconfirmed`**, so the generated block must define them as plain conditions with no once-only guard and no bar-state gate of its own.
+3. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/ema_9_21.pine` — display-only EMA 9/21 lines (the free TradingView plan caps indicators, so they live here).
+4. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/candles_1.pine`
+5. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/candles_2.pine`
+6. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/candles_3.pine`
+7. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/structure.pine` — swing pivots, BOS, CHoCH. Must come *before* the generated block, which consumes its `st_*` values.
+8. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/retest.pine` — short-side break-and-retest of the OR15 high / prior-day low. Also before the generated block, which consumes `rt_retestShort`.
+9. **Generated block** (not a file here) — `input.float`/`input.int` per rule threshold, feature recomputation, and `longEntry`/`shortEntry`/`exitSignal` boolean definitions. See the "PineScript generation" section of `docs/smaug-project-knowledge.md`.
+10. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/markers.pine` — must be last; it references `longEntry`/`shortEntry`/`exitSignal`, which only exist once step 9 defines them (Pine requires definition-before-use). It also converts those three from state to edge triggers **and gates them on `barstate.isconfirmed`**, so the generated block must define them as plain conditions with no once-only guard and no bar-state gate of its own.
 
 This is fetch-and-paste-verbatim, not a template to fill in — nothing in these files should be edited or "improved" by the routine at generation time.
 
@@ -29,6 +30,7 @@ Pine has no per-file scoping. Every `var`, function, and local variable defined 
 | File | Prefix |
 |---|---|
 | `rsi_9_21.pine` | `rsi_` |
+| `ema_9_21.pine` | `em_` (not `ema_`, so it can't collide with names the generated block picks for its own EMAs) |
 | `candles_1.pine` | `c1_` |
 | `candles_2.pine` | `c2_` |
 | `candles_3.pine` | `c3_` |
@@ -42,9 +44,9 @@ The `c1_`/`c2_`/`c3_` pattern booleans are the second exception to "the generate
 
 The pattern *booleans* are inputs to the day's rules; the pattern *labels* are display only, and their styling is deliberately distinct from the green/red/orange L/S/X entry/exit markers, so a pattern label is never mistaken for a trade signal:
 - `label.new()` (filled bubble), not `plotchar()`.
-- Uniform gray background, white text, `size.tiny`, regardless of bullish/bearish — direction is conveyed by placement (`label.style_label_up` below the bar for bullish, `label.style_label_down` above for bearish), not color.
+- Background tinted by bias at 55% transparency (`color.new(color.green, 55)` bullish, `color.new(color.red, 55)` bearish, plain gray for a doji), white text, `size.tiny`. Muted on purpose: the solid green/red belongs to the L/S markers. Placement also carries direction (`label.style_label_up` below the bar for bullish, `label.style_label_down` above for bearish).
 - 2-3 character code + a `tooltip` with the full explanation.
-- Only ever drawn on the current/forming candle (`barstate.islast`), never across history — deliberately unlike the L/S/X markers, which print on closed bars. A label answers "what is this candle right now"; a marker is a decision — each file deletes its previous label before drawing a new one so labels don't pile up across realtime ticks.
+- Drawn on the **last 3 closed candles** only, never the forming one (its pattern flickers tick to tick) and never further back across history. Redrawn on `barstate.islast`: each file deletes its previous labels before drawing, so they don't pile up across realtime ticks. Once the session is over (`barstate.isconfirmed` on the last bar) the last bar counts as closed. Unlike L/S/X markers these are context, not decisions.
 - ATR-scaled vertical offset per file (`candles_1` closest to the bar, `_2` further, `_3` furthest) so up to three simultaneous pattern labels never overlap each other or the L/S/X marker.
 
 ## Known limitation: RSI pane

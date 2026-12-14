@@ -1,0 +1,12 @@
+// EMA 9/21 — static fragment, fetched verbatim by the daily routine.
+// Drawn here so the lines the rules talk about ("close above EMA9, EMA9 above
+// EMA21") are on the chart without a second TradingView indicator, which the
+// free plan caps. Display only: the generated block recomputes its own EMAs
+// from its own inputs, so these lengths never change a signal.
+em_show = input.bool(true, title="Show EMA 9/21", group="EMA 9/21")
+em_lenFast = input.int(9, title="EMA Length (fast)", group="EMA 9/21")
+em_lenSlow = input.int(21, title="EMA Length (slow)", group="EMA 9/21")
+em_fast = ta.ema(close, em_lenFast)
+em_slow = ta.ema(close, em_lenSlow)
+plot(em_show ? em_fast : na, title="EMA 9", color=color.new(color.yellow, 0), linewidth=1)
+plot(em_show ? em_slow : na, title="EMA 21", color=color.new(color.blue, 0), linewidth=1)

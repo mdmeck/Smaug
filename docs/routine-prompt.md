@@ -97,6 +97,8 @@ Combine the regression signal with the labeled examples to build `long_entry`, `
 
 The binary `pat_*` candlestick features are available as rule conditions (`{"feature": "pat_bull_engulf", "op": ">=", "value": 1}`). Read them out of the `patterns` block, not the correlations — a pattern that fires on a fraction of a percent of bars has a correlation of roughly zero no matter how well it works, so judge it on `edge_bps`, or `outcome.win_rate` against `baseline.win_rate`, and ignore any pattern the block omits (it fired too rarely to say anything). They're sparse by nature, so a pattern condition alone can drop a list's firing rate below the useful range: use one as the *discriminating* condition with one or two loose confirmations around it, not as a fifth `and` on an already-tight list.
 
+**One side, more than one kind of trade: use setups, don't blend.** If the Good examples on one side are clearly different trades (say, retests of a broken level and pullbacks to EMA9 inside a trend), don't average them into one list that fits neither. Write them as separate named setups, following the spec's "Setups" section: at most 3 per side, and each one needs **at least 3 Good labels of its own** before it ships. With fewer, describe it in `summary` as a candidate (its conditions and the labels behind it) and leave it out of `rules`. Labels note which setup fired (`setup "name"` in `notes`); grade each setup on its own examples.
+
 **Check each rule list's firing rate against real bars before writing it, in both directions.** A list that fires on ~0% of bars is contradictory; a list that fires on more than ~30% is too loose to be a signal at all. Both are broken, and the second is the one that has actually shipped — see "Rules are state predicates, and that has a failure mode" in the spec, which gives the thresholds and what to report in `summary`. The trader's standard is a handful of entries per session.
 
 **Verify every rule list is satisfiable before writing it.** Conditions within a list are AND-ed together. A list containing mutually exclusive conditions on the same feature — e.g. `rsi14 >= 70` alongside `rsi14 <= 41` — can never fire, which silently produces a model that never signals in the app or in TradingView. This has happened. If you want alternatives, express them as a band that can actually hold (`ret_1m_bps < 2` with `ret_1m_bps > -2`), or scope the condition so it isn't self-contradictory. Sanity-check each list against real bars: if it fires zero times across the analyzed window, say so in `summary` rather than shipping it silently.
@@ -111,7 +113,7 @@ Insert ONE new row into `entry_models` with all of:
 - `bars_analyzed`: from `analysis_runs`
 - `examples_used`: count of `training_examples` actually used
 - `date_range`: `date_range` from `analysis_runs`
-- `rules`: `{"long_entry": [{"feature": "name", "op": "<"|"<="|">"|">=", "value": number, "note": "under 15 words"}], "short_entry": [...], "exit": [...]}` — max 5 conditions per list
+- `rules`: `{"long_entry": [{"feature": "name", "op": "<"|"<="|">"|">=", "value": number, "note": "under 15 words"}], "short_entry": [...], "exit": [...]}` — max 5 conditions per list. A side may instead be a list of up to 3 named setups `[{"name", "note", "rules": [...]}]`; see the spec's "Setups" section for when that's allowed
 - `summary`: 3-5 sentences, plain language
 - `confidence`: `"low"|"medium"|"high"`
 - `pinescript`: the full Pine Script v5 source, as a single string
@@ -121,6 +123,8 @@ Leave `generated_at` to its default. This table is append-only — always insert
 === PART 3: REVIEW THE TRADES ===
 
 Query `journal_entries` — the trader's log of what they actually traded, which is a different question from what they should have traded. Review the most recent 60 rows (or all of them, if fewer). Follow the spec's "Reviewing the journal" section for what to look for and what not to claim.
+
+Also read the trader's written strategies: `select slug, name, thesis, rules from strategies;`. Each journal row's `strategy` column holds a `slug` (NULL = untagged). Judge a tagged trade against that strategy's rules where `on` is true. Rules with `on: false` are switched off, so ignore them. `params` hold the trader's current numbers (stored as strings). Name the rule a trade broke rather than paraphrasing it. An empty `strategies` table means nothing has been saved yet, not that there are no rules: say so and review as before.
 
 Upsert into `trade_feedback` with conflict target `user_id`:
 

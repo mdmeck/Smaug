@@ -66,12 +66,20 @@ you think matter most today.
 - Up to 3 supports below `price` and up to 3 resistances above it, nearest first.
   Fewer is fine. Don't pad the list.
 - Check the volume profiles in `context.volume_profile`: `prior_day` (the last
-  session's regular hours, from 5m bars) and `composite_20d` (about 20 sessions
-  of regular hours, from 60m bars), each with `poc`, `vah`, `val`. The POC is
-  the most-traded price; VAH/VAL bound the 70% of volume around it. They're
-  also merged into the mechanical ladder, tagged `dPOC`/`dVAH`/`dVAL` and
-  `cPOC`/`cVAH`/`cVAL`. Name a profile level in the reason when it's part of
-  why you picked a level, but don't call it stronger for that: on ~3,000 SPY
+  session's regular hours, from 5m bars) and `composite_10d` (the last 10
+  sessions of regular hours, from 15m bars), each with `poc`, `vah`, `val`.
+  The POC is the most-traded price; VAH/VAL bound the 70% of volume around it.
+  They're also merged into the mechanical ladder, tagged `dPOC`/`dVAH`/`dVAL`
+  and `cPOC`/`cVAH`/`cVAL`. `composite_10d.gaps` lists low-volume valleys as
+  `{lo, hi}`: price tends to move through one rather than stop in it, so
+  don't put a level inside a gap, and when a gap sits just past a level, say
+  so in the reason (a break there has room to run to the gap's far side).
+- When a level you'd pick from the bars is within about 0.1% of a profile
+  level, use the price you can trace best and name both in the reason (for
+  example "12-07 close; also prior-day VAL"). The trader sees profile tags
+  next to your levels, so a level that's near one but not named reads as a
+  miss. Name a profile level in the reason when it's part of why you picked a
+  level, but don't call it stronger for that: on ~3,000 SPY
   sessions, profile levels did no better than placebo levels as bounce or
   break points (see `research/volume_profile/`). They're context the trader
   is exploring, not an edge. A profile can be missing (null) when there was

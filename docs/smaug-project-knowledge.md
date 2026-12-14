@@ -169,7 +169,7 @@ Three things to know when reading them:
 **The stop multiple has a floor.** ATR here is the average range of a *single* 1-minute bar (~4–5 bps on SPY), so a stop under about 1× ATR sits inside one bar's own noise and gets touched by nearly every bar. At 1.0/0.5 the labels resolve 99.9% of the time and the win rate reads ~0.40 against a 0.333 breakeven purely from intrabar granularity — that looks like edge and is not. The 3.0/1.5 defaults converge on the driftless 1/(1+RR) value on random-walk data, which is the sign the labels are measuring the tape rather than the bar size. Widen the two together to keep the 2:1 ratio `expectancy_r` assumes.
 
 ## PineScript generation
-Every entry-model run also produces a complete TradingView Pine Script v5 indicator implementing the same `long_entry`/`short_entry`/`exit` rules, so the trader can paste it straight into TradingView. Requirements:
+Every entry-model run also produces a complete TradingView Pine Script v5 indicator implementing the same `long_entry`/`short_entry`/`exit` rules, so the trader can paste it straight into TradingView. When a side has named setups, follow "Setups" under the output schema below: one boolean per setup, or-ed into `longEntry`/`shortEntry`. Requirements:
 - `//@version=5`, `indicator("Smaug Entry Model", overlay=true)`.
 - Expose every rule threshold as an `input.float`/`input.int` (with the synthesized value as the default) so the trader can tune it without waiting for a new pasted script.
 - Recompute each referenced feature from Pine primitives, using the same formulas as `compute_features()`:
@@ -194,8 +194,8 @@ Every entry-model run also produces a complete TradingView Pine Script v5 indica
     | `pat_bear_engulf` | `c2_isBearEngulf` | | |
 
     A pattern rule takes no `input.float` threshold — there's nothing to tune, the value is always 1. The if/else chain inside those fragments only decides which *label* gets drawn when several patterns match at once; the booleans themselves are independent, so `and`-ing two of them is legal (just usually empty).
-  - `retest_short` — **do not recompute this either.** `pinescript/retest.pine` (fragment #7) defines it as the boolean `rt_retestShort`. Translate `retest_short >= 1` to `rt_retestShort` with no `input.float` threshold.
-  - `dist_swing_high_bps`, `dist_swing_low_bps`, `structure_dir`, `bos`, `choch` — **do not recompute these.** `pinescript/structure.pine` (fragment #6) already defines them as `st_distSwingHighBps`, `st_distSwingLowBps`, `st_structureDir`, `st_bos`, `st_choch`. Reference those names directly. Pivot confirmation lag is a silent-lookahead trap and the fragment is the version that has been verified against the Python; re-deriving it in generated code is how that gets quietly broken.
+  - `retest_short` — **do not recompute this either.** `pinescript/retest.pine` (fragment #8) defines it as the boolean `rt_retestShort`. Translate `retest_short >= 1` to `rt_retestShort` with no `input.float` threshold.
+  - `dist_swing_high_bps`, `dist_swing_low_bps`, `structure_dir`, `bos`, `choch` — **do not recompute these.** `pinescript/structure.pine` (fragment #7) already defines them as `st_distSwingHighBps`, `st_distSwingLowBps`, `st_structureDir`, `st_bos`, `st_choch`. Reference those names directly. Pivot confirmation lag is a silent-lookahead trap and the fragment is the version that has been verified against the Python; re-deriving it in generated code is how that gets quietly broken.
 - Self-contained — no external requests beyond `request.security` for prior-session levels.
 - No `alertcondition()` calls — visual-only indicator, not wired to TradingView alerts.
 
@@ -204,20 +204,21 @@ Candlestick pattern detection, RSI, and the entry/exit marker convention are det
 
 1. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/header.pine`
 2. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/rsi_9_21.pine`
-3. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/candles_1.pine`
-4. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/candles_2.pine`
-5. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/candles_3.pine`
-6. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/structure.pine`
-7. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/retest.pine`
-8. **The generated block** — the only dynamic part, described below.
-9. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/markers.pine`
+3. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/ema_9_21.pine`
+4. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/candles_1.pine`
+5. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/candles_2.pine`
+6. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/candles_3.pine`
+7. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/structure.pine`
+8. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/retest.pine`
+9. **The generated block** — the only dynamic part, described below.
+10. `https://raw.githubusercontent.com/mdmeck/Smaug/main/pinescript/markers.pine`
 
-`header.pine` must be first (`//@version=5` can't have anything before it) and `markers.pine` must be last (it references `longEntry`/`shortEntry`/`exitSignal`, which only exist once step 8 defines them). This is fetch-and-paste-verbatim, not a template — nothing in the fetched files should be edited at generation time.
+`header.pine` must be first (`//@version=5` can't have anything before it) and `markers.pine` must be last (it references `longEntry`/`shortEntry`/`exitSignal`, which only exist once step 9 defines them). This is fetch-and-paste-verbatim, not a template — nothing in the fetched files should be edited at generation time.
 
 Before writing `pinescript` to `entry_models`, self-check the assembled text: it must contain exactly one line matching `^//@version=` and exactly one matching `^(indicator|strategy|library)\(`. If either check fails, don't insert a broken script — omit `pinescript` for that row and say so in `summary`.
 
 ### Signal markers — fixed convention, never vary this
-The chart marks must look and mean the same thing every single day, regardless of how the underlying rule thresholds change. This is `pinescript/markers.pine` (fragment #9 above) verbatim:
+The chart marks must look and mean the same thing every single day, regardless of how the underlying rule thresholds change. This is `pinescript/markers.pine` (fragment #10 above) verbatim:
 ```pine
 mk_long = longEntry and not longEntry[1] and barstate.isconfirmed
 mk_short = shortEntry and not shortEntry[1] and barstate.isconfirmed
@@ -226,7 +227,7 @@ plotchar(mk_long, title="Long Entry", char="L", location=location.belowbar, colo
 plotchar(mk_short, title="Short Entry", char="S", location=location.abovebar, color=color.red, size=size.tiny)
 plotchar(mk_exit ? close : na, title="Exit", char="X", location=location.absolute, color=color.orange, size=size.tiny)
 ```
-Where `longEntry`/`shortEntry`/`exitSignal` are the boolean expressions built from that day's `long_entry`/`short_entry`/`exit` rule conditions (`and`-ed together) — defined in the generated block (step 8), consumed here. Never substitute a different shape, color, character, or location — the trader relies on "L below the bar = long, S above the bar = short, X at price = exit" being stable day over day, even as the thresholds behind them evolve.
+Where `longEntry`/`shortEntry`/`exitSignal` are the boolean expressions built from that day's `long_entry`/`short_entry`/`exit` rule conditions (`and`-ed together) — defined in the generated block (step 9), consumed here. Never substitute a different shape, color, character, or location — the trader relies on "L below the bar = long, S above the bar = short, X at price = exit" being stable day over day, even as the thresholds behind them evolve.
 
 **Define those three as plain state, not as events.** `markers.pine` already converts them to edge triggers — do not add `ta.crossover`, `not …[1]`, or any other once-only guard to the generated block, or the signal will require two simultaneous transitions and almost never fire.
 
@@ -246,7 +247,8 @@ Report the per-list firing rate in `summary` every run, as a percentage of bars 
 
 ### Candlestick patterns and RSI
 Also fetched verbatim as part of the fragments above — not something to regenerate:
-- `candles_1.pine`/`candles_2.pine`/`candles_3.pine` detect a small curated set of 1/2/3-candle patterns (Doji, Hammer, Shooting Star, Marubozu; Bullish/Bearish Engulfing, Harami; Morning/Evening Star, Three White Soldiers/Black Crows) and label them with `label.new()` — gray background, white text, 2-3 char code, `barstate.islast`-gated so a pattern only ever appears on the current/forming candle, never scattered across history. That gate is on the **label** only. The `c1_`/`c2_`/`c3_` booleans themselves are live on every bar and are what the generated rules block consumes for a `pat_*` feature — so a pattern can be part of an entry condition while its bubble is still only drawn on the newest candle.
+- `candles_1.pine`/`candles_2.pine`/`candles_3.pine` detect a small curated set of 1/2/3-candle patterns (Doji, Hammer, Shooting Star, Marubozu; Bullish/Bearish Engulfing, Harami; Morning/Evening Star, Three White Soldiers/Black Crows) and label them with `label.new()` — background tinted by bias (muted green bullish, muted red bearish, gray for a doji), white text, 2-3 char code, drawn on the last 3 closed candles only (redrawn on `barstate.islast`; the forming candle is skipped because its pattern flickers), never scattered across history. That gate is on the **label** only. The `c1_`/`c2_`/`c3_` booleans themselves are live on every bar and are what the generated rules block consumes for a `pat_*` feature — so a pattern can be part of an entry condition while its bubble is only drawn on the last 3 closed candles.
+- `ema_9_21.pine` draws the 9 and 21 EMAs of close, display only (toggle and lengths are inputs). The generated block still computes its own EMAs for the rules; don't reference `em_*` from it.
 - `rsi_9_21.pine` plots a 9-period and 21-period RSI. Because the shared indicator is `overlay=true`, RSI initially renders on the price scale — this is a known Pine limitation (one script can't declare mixed panes), not a bug; the trader drags it to its own pane once in TradingView's UI after pasting.
 
 ## Entry-model output schema
@@ -255,7 +257,10 @@ When asked to synthesize/update the entry model, write a new row to `entry_model
 {
   "rules": {
     "long_entry": [{"feature": "name", "op": "<|<=|>|>=", "value": number, "note": "under 15 words"}],
-    "short_entry": [...],
+    "short_entry": [
+      {"name": "retest", "note": "under 15 words", "rules": [{"feature": "retest_short", "op": ">=", "value": 1, "note": "..."}]},
+      {"name": "ema9 pullback", "note": "...", "rules": [...]}
+    ],
     "exit": [...]
   },
   "summary": "3-5 sentences, plain language",
@@ -266,5 +271,16 @@ When asked to synthesize/update the entry model, write a new row to `entry_model
   "pinescript": "full Pine Script v5 source, assembled from the pinescript/ static fragments plus the generated rules block — see 'Static fragments' above"
 }
 ```
+### Setups: more than one way in per side
+Each of `long_entry` / `short_entry` is **either** one and-ed rule list (the original format, shown for `long_entry` above) **or** a list of named setups, `{"name", "note", "rules"}`, shown for `short_entry`. A side fires when **any** of its setups has every rule true. `exit` stays one plain list.
+
+- **Why:** a single and-ed list can only describe one kind of trade. A trend-pullback short and a level-retest short have nothing in common, so one list can hold only one of them, and adding the second means deleting the first. That's what happened on 2026-12-10: the only short was `retest_short`, so a textbook pullback-to-EMA9 short at 10:13 (labeled Good) could never fire.
+- **Use the plain list when there's one setup.** Use named setups only when the labeled examples show genuinely different trades on the same side. `name` is 1–3 words, lower case, describing the trade, not the thresholds ("ema9 pullback", "retest", "opening drive").
+- **At most 3 setups per side**, each with at most 5 conditions.
+- **Evidence per setup:** a setup goes in only when **at least 3 Good labels** match it (snapshots inside its rules) and it was graded on its own Bad labels too. A pattern backed by fewer is a **candidate**: describe it in `summary` (the conditions you'd use and the labels behind it) but don't ship it. One vivid example is a reason to look for more, not a rule.
+- **Firing rate is checked per setup and for the side combined.** Report both in `summary`. The combined side still has to meet the "handful of entries per session" standard; a second setup that doubles the signal count needs to earn it.
+- **Readers:** `deriveSignals()`/`ruleSetups()` in the webapp and `derive_signals()`/`_setups()` in `smaug_pipeline.py` accept both formats, so every older `entry_models` row still reads as one unnamed setup. Auto-graded and Indicator-page labels record which setup fired (`setup "name"` in `notes`); use that to grade each setup separately.
+- **Pine:** give each setup's thresholds their own `input.*` group named after the setup, build one boolean per setup (prefix `su_`, e.g. `su_emaPullback`), and define `shortEntry = su_retest or su_emaPullback`. `markers.pine` edge-triggers the side as a whole, so switching from one setup to another mid-move prints no second marker; the `S`/`L` characters never change.
+
 `bars_analyzed`, `examples_used`, and `date_range` should echo whatever you actually read from `analysis_runs`/`training_examples` — reflect what was really used, not omitted or guessed.
 Only use feature names from the tables above — never invent one, since these rules get translated mechanically into `pinescript`. A `pat_*` pattern is a binary, so it takes the same triple shape with a fixed value: `{"feature": "pat_bull_engulf", "op": ">=", "value": 1}` means the pattern fired on this bar, `"op": "<"` means it didn't. Prefer patterns that the `patterns` block actually separates from its baseline — a pattern with no measured edge is a condition that only narrows the firing rate. If there are zero or very few training examples, say so explicitly in the summary and lean on the regression/decile output instead; confidence must be "low" in that case. Never invent a finding the numbers don't support.

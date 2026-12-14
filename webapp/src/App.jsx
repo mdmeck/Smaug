@@ -3677,6 +3677,7 @@ const emptyEntry = () => ({
   date: todayISO(),
   ticker: "SPY",
   direction: "Long",
+  strategy: "scalping",
   setup: "",
   result: "",
   cost_basis: "",
@@ -3713,6 +3714,7 @@ const feesAreEstimated = (list) =>
 const numOrNull = (v) => (v === "" || v === null || v === undefined ? null : Number(v));
 const journalPayload = (f) => ({
   ...f,
+  strategy: f.strategy || null,
   cost_basis: numOrNull(f.cost_basis),
   contracts: numOrNull(f.contracts),
   fees: numOrNull(f.fees),
@@ -3808,6 +3810,7 @@ function JournalTab() {
       cost_basis: e.cost_basis === null || e.cost_basis === undefined ? "" : String(e.cost_basis),
       contracts: e.contracts === null || e.contracts === undefined ? "" : String(e.contracts),
       fees: e.fees === null || e.fees === undefined ? "" : String(e.fees),
+      strategy: e.strategy || "",
       setup: e.setup,
       notes: e.notes,
     });
@@ -3949,6 +3952,21 @@ function JournalTab() {
             marginBottom: 12,
           }}
         >
+          {field(
+            "STRATEGY",
+            <select
+              value={f.strategy || ""}
+              onChange={(e) => setF({ ...f, strategy: e.target.value })}
+              style={inputStyle}
+            >
+              <option value="">—</option>
+              {Object.entries(STRATEGY_NAME).map(([slug, name]) => (
+                <option key={slug} value={slug}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          )}
           {field(
             "SETUP",
             <input
@@ -4421,8 +4439,24 @@ function JournalTab() {
                     Delete
                   </button>
                 </div>
-                {e.setup && (
+                {(e.setup || e.strategy) && (
                   <div style={{ fontSize: 13, color: T.ink, marginTop: 6 }}>
+                    {e.strategy && (
+                      <span
+                        style={{
+                          fontFamily: T.mono,
+                          fontSize: 10.5,
+                          letterSpacing: "0.08em",
+                          color: T.amber,
+                          border: `1px solid ${T.panelEdge}`,
+                          borderRadius: 4,
+                          padding: "1px 6px",
+                          marginRight: 8,
+                        }}
+                      >
+                        {(STRATEGY_NAME[e.strategy] || e.strategy).toUpperCase()}
+                      </span>
+                    )}
                     {e.setup}
                   </div>
                 )}
@@ -6401,6 +6435,23 @@ function rulesHold(features, rules) {
   return rules.every((r) => ruleHolds(features, r));
 }
 
+// A side (long_entry / short_entry / exit) is either one and-ed rule list (the
+// original format, and every model before Dec 2026) or a list of named setups,
+// [{ name, rules: [...] }], that fires when ANY setup's rules all hold. Every
+// reader goes through ruleSetups() so old models keep working unchanged.
+// Mirrored by _setups() in smaug_pipeline.py.
+function ruleSetups(side) {
+  if (!Array.isArray(side) || side.length === 0) return [];
+  if (side.every((x) => x && Array.isArray(x.rules)))
+    return side.map((x, i) => ({ name: x.name || `setup ${i + 1}`, rules: x.rules }));
+  return [{ name: null, rules: side }];
+}
+
+// the first setup on a side whose rules all hold on this bar, else null
+function firingSetup(features, side) {
+  return ruleSetups(side).find((st) => rulesHold(features, st.rules)) || null;
+}
+
 // Edge-triggered, matching markers.pine: a signal is emitted on the bar where
 // a rule list BECOMES true, not on every bar it stays true. The rule lists are
 // state predicates ("in an uptrend"), so evaluating them per-bar marked 43% of
@@ -6417,14 +6468,17 @@ function deriveSignals(bars, rules) {
   let prev = { exit: false, long: false, short: false };
   for (const b of bars) {
     const f = b.features;
-    const now = {
-      exit: rulesHold(f, rules.exit),
-      long: rulesHold(f, rules.long_entry),
-      short: rulesHold(f, rules.short_entry),
+    // a side is on when any of its setups holds; the edge is on the side as a
+    // whole (Pine: longEntry = setupA or setupB), so switching from one setup
+    // to another mid-move doesn't print a second marker
+    const hit = {
+      exit: firingSetup(f, rules.exit),
+      long: firingSetup(f, rules.long_entry),
+      short: firingSetup(f, rules.short_entry),
     };
-    if (now.exit && !prev.exit) out.push({ kind: "exit", bar: b });
-    if (now.long && !prev.long) out.push({ kind: "long", bar: b });
-    if (now.short && !prev.short) out.push({ kind: "short", bar: b });
+    const now = { exit: !!hit.exit, long: !!hit.long, short: !!hit.short };
+    for (const k of ["exit", "long", "short"])
+      if (now[k] && !prev[k]) out.push({ kind: k, bar: b, setup: hit[k].name });
     prev = now;
   }
   return out;
@@ -6607,9 +6661,11 @@ function IndicatorPreview({ model }) {
     // exit to pair — see exitISO() in the Training Data tab.
     const exitBar = quality === "Bad" ? null : pairedExit(signals, signal, bars);
     const direction = signal.kind === "short" ? "Short" : "Long";
+    // which setup fired, so the routine can grade each setup on its own labels
+    const via = signal.setup ? ` · setup "${signal.setup}"` : "";
     const tagged = note
-      ? `${note} [from preview of model ${model.generated_at}]`
-      : `from preview of model ${model.generated_at}`;
+      ? `${note} [from preview of model ${model.generated_at}${via}]`
+      : `from preview of model ${model.generated_at}${via}`;
 
     // Re-labeling patches the existing row rather than upserting the whole
     // payload. The row may have been entered by hand with a strategy, a
@@ -6655,7 +6711,7 @@ function IndicatorPreview({ model }) {
     const referenced = [
       ...new Set(
         ["long_entry", "short_entry", "exit"].flatMap((k) =>
-          (rules[k] || []).map((r) => r.feature)
+          ruleSetups(rules[k]).flatMap((st) => st.rules.map((r) => r.feature))
         )
       ),
     ];
@@ -6665,6 +6721,7 @@ function IndicatorPreview({ model }) {
       rules,
       signals: signals.map((s) => ({
         kind: s.kind,
+        setup: s.setup,
         at: s.bar.ts,
         close: s.bar.close,
         features: Object.fromEntries(
@@ -6896,7 +6953,20 @@ function IndicatorPreview({ model }) {
 
 const CONFIDENCE_COLOR = { low: T.faint, medium: T.amber, high: T.green };
 
-function RuleList({ title, rules }) {
+function RuleList({ title, rules: side }) {
+  const setups = ruleSetups(side);
+  if (setups.length > 1 || setups[0]?.name)
+    return (
+      <div>
+        {setups.map((st, i) => (
+          <div key={i} style={{ marginBottom: 10 }}>
+            {i > 0 && <div style={{ fontFamily: T.mono, fontSize: 10, color: T.faint, margin: "2px 0 6px" }}>— OR —</div>}
+            <RuleList title={`${title} · ${st.name}`} rules={st.rules} />
+          </div>
+        ))}
+      </div>
+    );
+  const rules = setups[0]?.rules || [];
   return (
     <div>
       <div
@@ -8283,7 +8353,7 @@ function LabTab() {
 // `context` (the bars the routine reads) also feeds the trend sparklines.
 const WATCHLIST_COLUMNS =
   "id,run_date,ticker,grp,sort_order,price,price_source,price_as_of,prev_close," +
-  "htf_trend,ltf_trend,next_earnings,option,support,resistance,context," +
+  "htf_trend,ltf_trend,next_earnings,option,support,resistance,volume_profile,context," +
   "ai_support,ai_resistance,ai_summary,ai_generated_at,error";
 
 const WL_TREND_COLOR = { Up: B.green, Down: B.red, Range: B.dim };
@@ -9081,7 +9151,7 @@ function useThesisData() {
         const res = await supabase
           .from("watchlist_snapshots")
           .select(
-            "ticker,run_date,price,prev_close,htf_trend,ltf_trend,support,resistance,ai_support,ai_resistance,ai_summary,ai_hot,ai_bull_takeover,ai_bear_takeover,context,error"
+            "ticker,run_date,price,prev_close,htf_trend,ltf_trend,support,resistance,volume_profile,ai_support,ai_resistance,ai_summary,ai_hot,ai_bull_takeover,ai_bear_takeover,context,error"
           )
           .eq("run_date", latest.data.run_date);
         snaps = res.data || [];
@@ -9410,7 +9480,7 @@ const RV_INTERVAL_KEY = "smaug.review.interval";
 // ~10 days) rather than watchlist_charts
 const RV_CHART_HEIGHT = 520;
 
-function RvCard({ ticker, plan, sugg = {}, amPrice = null, session, close, chg, trades, userId, date, onSaved }) {
+function RvCard({ ticker, plan, sugg = {}, amPrice = null, vp = null, session, close, chg, trades, userId, date, onSaved }) {
   const init = () => Object.fromEntries(RV_FIELDS.map((f) => [f, plan?.[f] ?? ""]));
   const [draft, setDraft] = useState(init);
   const saved = useRef(init());
@@ -9462,6 +9532,9 @@ function RvCard({ ticker, plan, sugg = {}, amPrice = null, session, close, chg, 
             <div style={{ color: mine ? B.ink : B.muted }}>
               {!mine && <span style={{ ...eyebrow(B.purple, 8.5), marginRight: 4 }}>AI</span>}
               {Number(v).toFixed(2)}
+            </div>
+            <div style={{ lineHeight: 1.2 }}>
+              <VpTag value={v} vp={vp} />
             </div>
             {g && (
               <div
@@ -9645,32 +9718,14 @@ function readRvInterval() {
   }
 }
 
-function ReviewTab() {
+function ReviewTab({ date, dayPicker, onPlan }) {
   const today = etToday();
-  const [date, setDate] = useState(null);
-  const [dates, setDates] = useState([]);
   const [state, setState] = useState({ loading: true });
   const [index, setIndex] = useState(0);
   const [interval, setInterval_] = useState(readRvInterval);
   const [charts, setCharts] = useState({});
   // per `${date}|${ticker}`: the day's 1m bars and that morning's snapshot
   const [dayData, setDayData] = useState({});
-
-  // the days there's something to review: plan days and trade days
-  useEffect(() => {
-    (async () => {
-      const [p, j] = await Promise.all([
-        supabase.from("watchlist_plans").select("plan_date").order("plan_date", { ascending: false }).limit(400),
-        supabase.from("journal_entries").select("date").order("date", { ascending: false }).limit(400),
-      ]);
-      const all = [...new Set([...(p.data || []).map((r) => r.plan_date), ...(j.data || []).map((r) => r.date)])]
-        .sort()
-        .reverse()
-        .slice(0, 30);
-      setDates(all);
-      setDate((d) => d || (all.includes(today) ? today : all[0] || today));
-    })();
-  }, [today]);
 
   useEffect(() => {
     if (!date) return;
@@ -9704,7 +9759,8 @@ function ReviewTab() {
   const count = rows.length;
   const i = count ? Math.min(index, count - 1) : 0;
   const ticker = rows[i];
-  const go = (d) => count && setIndex((i + d + count) % count);
+  const go = (d) => count && setIndex(Math.max(0, Math.min(count - 1, i + d)));
+  const { inds, toggleInd } = useChartPrefs();
 
   useEffect(() => {
     if (!ticker || ticker in charts) return;
@@ -9740,7 +9796,7 @@ function ReviewTab() {
       supabase
         .from("watchlist_snapshots")
         .select(
-          "ticker,run_date,price,prev_close,htf_trend,ltf_trend,support,resistance,ai_support,ai_resistance,ai_summary,ai_bull_takeover,ai_bear_takeover,error"
+          "ticker,run_date,price,prev_close,htf_trend,ltf_trend,support,resistance,volume_profile,ai_support,ai_resistance,ai_summary,ai_bull_takeover,ai_bear_takeover,error"
         )
         .eq("ticker", ticker)
         .eq("run_date", date)
@@ -9761,10 +9817,20 @@ function ReviewTab() {
       if (["input", "textarea", "select"].includes(tag) || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "ArrowRight") go(1);
       if (e.key === "ArrowLeft") go(-1);
+      // ↑ = longer timeframe, ↓ = shorter; 1–6 jump straight to one (as on Chart)
+      const k = RV_TIMEFRAMES.findIndex(([x]) => x === interval);
+      if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
+        const next = RV_TIMEFRAMES[k + (e.key === "ArrowUp" ? 1 : -1)];
+        if (next) pickInterval(next[0]);
+      }
+      const n = Number(e.key);
+      if (n >= 1 && n <= RV_TIMEFRAMES.length) pickInterval(RV_TIMEFRAMES[n - 1][0]);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+  const [chartWrap, chartH] = useFitChartHeight(inds);
 
   const bars = charts[ticker]?.bars;
   const session = rvSession(bars?.["5"], date);
@@ -9809,131 +9875,211 @@ function ReviewTab() {
       // not persisted
     }
   };
-  const navBtn = (d) => (
-    <button onClick={() => go(d)} style={{ ...wbBtn, padding: "4px 12px", fontSize: 12 }}>
-      {d < 0 ? "‹ PREV" : "NEXT ›"}
-    </button>
-  );
-  const dayName = (d) =>
-    new Date(`${d}T12:00:00`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+  const pnlOf = (t) =>
+    trades
+      .filter((x) => x.ticker === t)
+      .reduce((a, x) => a + (parseFloat(String(x.result).replace(/[^0-9.+-]/g, "")) || 0), 0);
+  const tradedSet = new Set(trades.map((x) => x.ticker));
+
+  // the right-hand list: the day's tickers, like Chart's
+  const listRow = (t, k) => {
+    const on = k === i;
+    const has = !!plans[t]?.outcome;
+    const offPlan = !plans[t] || plans[t].skipped;
+    const pnl = tradedSet.has(t) ? pnlOf(t) : null;
+    return (
+      <button
+        key={t}
+        onClick={() => setIndex(k)}
+        title={`${t}${offPlan ? " · traded, but not on the plan" : ""}${has ? " · reviewed" : " · not reviewed yet"}`}
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 6,
+          width: "100%",
+          textAlign: "left",
+          fontFamily: B.sans,
+          fontSize: 13,
+          padding: "6px 10px",
+          border: "none",
+          borderLeft: `2px solid ${on ? B.blue : "transparent"}`,
+          background: on ? "oklch(0.78 0.1 235 / 0.12)" : "transparent",
+          cursor: "pointer",
+          color: B.ink,
+        }}
+      >
+        <span style={{ width: 14, textAlign: "center", fontSize: 11, color: has ? B.green : B.ghost }}>{has ? "✓" : "○"}</span>
+        <span style={{ fontWeight: 700, color: on ? B.blue : B.ink }}>{t}</span>
+        {offPlan && <span style={eyebrow(B.ghost, 9)}>OFF PLAN</span>}
+        {pnl != null && (
+          <span style={{ marginLeft: "auto", fontSize: 12.5, fontVariantNumeric: "tabular-nums", color: pnl >= 0 ? B.green : B.red }}>
+            {pnl >= 0 ? "+" : "−"}${Math.abs(pnl).toFixed(0)}
+          </span>
+        )}
+      </button>
+    );
+  };
 
   return (
-    <div style={{ fontFamily: B.sans, color: B.ink, display: "flex", flexDirection: "column", gap: 16 }}>
-      <div style={{ background: B.surface, border: `1px solid ${B.edge}`, borderRadius: 16, padding: "20px 24px" }}>
-        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 12, marginBottom: 14 }}>
-          <div style={{ fontSize: 17, fontWeight: 700 }}>Review</div>
-          <select
-            value={date || ""}
-            onChange={(e) => setDate(e.target.value)}
-            aria-label="Day to review"
-            style={{ ...thInput, width: "auto", cursor: "pointer", fontFamily: B.mono, fontSize: 12 }}
-          >
-            {(dates.includes(today) ? dates : [today, ...dates]).map((d) => (
-              <option key={d} value={d}>
-                {d === today ? `Today · ${dayName(d)}` : dayName(d)}
-              </option>
-            ))}
-          </select>
-          {inProgress && <span style={eyebrow(B.amber, 10.5)}>SESSION IN PROGRESS · GRADES ARE PROVISIONAL</span>}
-          <div style={{ ...eyebrow(B.ghost, 10.5), marginLeft: "auto" }}>
-            {reviewed} OF {count} REVIEWED
+    <div
+      style={{
+        fontFamily: B.sans,
+        color: B.ink,
+        display: "grid",
+        gridTemplateColumns: "minmax(0, 1fr) 250px",
+        gap: 14,
+        alignItems: "start",
+      }}
+    >
+      <div
+        style={{
+          border: `1px solid ${B.edge}`,
+          borderRadius: 14,
+          background: B.surface,
+          overflow: "hidden",
+          boxShadow: "0 18px 40px -24px rgba(0,0,0,0.85)",
+        }}
+      >
+        {/* header, as on Chart: ticker, the session's close, and the day */}
+        <div style={{ display: "flex", alignItems: "flex-start", gap: 18, padding: "16px 20px 12px", flexWrap: "wrap" }}>
+          <div>
+            <div style={{ display: "flex", alignItems: "baseline", gap: 12 }}>
+              <span style={{ fontSize: 30, fontWeight: 800, color: B.blue, letterSpacing: "-0.01em" }}>{ticker || "Review"}</span>
+              {close != null && (
+                <span style={{ fontSize: 22, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{wlMoney(close)}</span>
+              )}
+              {chg != null && (
+                <span style={{ fontSize: 15, color: chg >= 0 ? B.green : B.red }}>
+                  {chg >= 0 ? "+" : ""}
+                  {chg.toFixed(2)}%
+                </span>
+              )}
+            </div>
+            <div style={{ display: "flex", gap: 10, marginTop: 6, alignItems: "center", flexWrap: "wrap" }}>
+              {dayPicker}
+              {inProgress && <span style={eyebrow(B.amber, 10.5)}>SESSION IN PROGRESS · GRADES ARE PROVISIONAL</span>}
+            </div>
           </div>
         </div>
-        {count > 0 && (
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            {navBtn(-1)}
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", flex: 1 }}>
-              {rows.map((t, k) => {
-                const on = k === i;
-                const has = !!plans[t]?.outcome;
-                const offPlan = !plans[t] || plans[t].skipped;
-                return (
-                  <button
-                    key={t}
-                    onClick={() => setIndex(k)}
-                    title={offPlan ? "Traded, but not on the plan" : has ? "Reviewed" : "Not reviewed yet"}
-                    style={{
-                      fontFamily: B.mono,
-                      fontSize: 12,
-                      fontWeight: 700,
-                      padding: "4px 10px",
-                      borderRadius: 20,
-                      cursor: "pointer",
-                      background: on ? B.blue : "transparent",
-                      color: on ? B.bg : has ? B.ink : B.faint,
-                      border: `1px ${offPlan ? "dashed" : "solid"} ${on ? B.blue : has ? B.dim : B.edge}`,
-                    }}
-                  >
-                    {has && !on ? "✓ " : ""}
-                    {t}
-                  </button>
-                );
-              })}
-            </div>
-            {navBtn(1)}
+
+        {(loading || !date) && <div style={{ color: B.dim, fontSize: 14.5, padding: "0 20px 16px" }}>Loading...</div>}
+        {error && <div style={{ color: B.red, fontSize: 14, padding: "0 20px 16px" }}>Couldn't load: {error}</div>}
+        {!loading && !error && !count && (
+          <div style={{ color: B.dim, fontSize: 14.5, padding: "0 20px 16px" }}>
+            Nothing to review for this day: no thesis was written and nothing was traded.
           </div>
+        )}
+
+        {ticker && !loading && (
+          <>
+            <div style={{ padding: "0 20px 12px" }}>
+              <RvCard
+                key={`${date}|${ticker}`}
+                ticker={ticker}
+                plan={plan}
+                sugg={day ? { ...daySugg, summary: daySnap?.ai_summary } : {}}
+                amPrice={daySnap && !daySnap.error ? daySnap.price : null}
+                vp={daySnap?.volume_profile}
+                session={session}
+                close={close}
+                chg={chg}
+                trades={trades.filter((t) => t.ticker === ticker)}
+                userId={userId}
+                date={date}
+                onSaved={onSaved}
+              />
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 14, padding: "6px 14px", borderTop: `1px solid ${B.edgeSoft}` }}>
+              <span style={eyebrow(B.ghost, 10)}>
+                {session.length
+                  ? "GRADED ON 5M CLOSES, REGULAR HOURS"
+                  : charts[ticker] === undefined
+                  ? "LOADING BARS…"
+                  : "NO 5M BARS FOR THIS DAY: GRADES NEED THE AFTER-CLOSE REFRESH (5M KEEPS ~5 DAYS)"}
+                {tf === "1" && m1Short ? ` · 1M BARS END ${rvTime(m1[m1.length - 1]).toUpperCase()} (THE MIDDAY PULL)` : ""}
+                {interval === "1" && tf !== "1" ? " · NO 1M BARS FOR THIS DAY, SHOWING 5M" : ""}
+                {barsAsOf ? ` · BARS AS OF ${new Date(barsAsOf).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).toUpperCase()} ET` : ""}
+              </span>
+            </div>
+            <div ref={chartWrap} style={{ borderTop: `1px solid ${B.edgeSoft}` }}>
+              <SmaugChart
+                ticker={ticker}
+                chartBars={chartBars}
+                snap={daySnap}
+                draft={planDraft}
+                sugg={daySugg}
+                focusDate={date}
+                height={chartH}
+                loading={interval === "1" && !day}
+                tf={tf}
+                onTf={pickInterval}
+                timeframes={RV_TIMEFRAMES}
+                inds={inds}
+                onToggleInd={toggleInd}
+                indicatorMenu={false}
+                right={
+                  <>
+                    <span style={{ color: TH_CHART.axis, fontSize: 12, marginRight: 10 }}>╌ AI · ━ your plan</span>
+                    <TvLink ticker={ticker} />
+                    <span style={{ width: 1, height: 18, background: TH_CHART.edge, margin: "0 6px" }} />
+                    <button onClick={() => go(-1)} disabled={i === 0} style={{ ...tbBtn, opacity: i === 0 ? 0.35 : 1 }} title="Previous ticker (←)">
+                      ‹
+                    </button>
+                    <span
+                      style={{ color: TH_CHART.axis, fontSize: 12, fontVariantNumeric: "tabular-nums" }}
+                      title="↑ ↓ or 1–6 switch timeframe · ← → next ticker"
+                    >
+                      {i + 1} / {count}
+                    </span>
+                    <button
+                      onClick={() => go(1)}
+                      disabled={i === count - 1}
+                      style={{ ...tbBtn, opacity: i === count - 1 ? 0.35 : 1 }}
+                      title="Next ticker (→)"
+                    >
+                      ›
+                    </button>
+                  </>
+                }
+              />
+            </div>
+          </>
         )}
       </div>
 
-      {(loading || !date) && <div style={{ color: B.dim, fontSize: 14.5 }}>Loading...</div>}
-      {error && <div style={{ color: B.red, fontSize: 14 }}>Couldn't load: {error}</div>}
-      {!loading && !error && !count && (
-        <div style={{ display: "flex", alignItems: "center", gap: 14, color: B.dim, fontSize: 14.5 }}>
-          Nothing to review for this day: no thesis was written and nothing was traded.
+      {/* the day's tickers, as a list on the right */}
+      <div
+        style={{
+          position: "sticky",
+          top: 12,
+          border: `1px solid ${B.edge}`,
+          borderRadius: 12,
+          background: B.surface,
+          overflow: "hidden",
+          paddingBottom: 6,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 10px 4px 12px" }}>
+          <span style={eyebrow(count && reviewed === count ? B.green : B.faint, 10)}>
+            REVIEWED {reviewed} OF {count}
+          </span>
+          <button onClick={onPlan} title="Back to today's plan" style={{ ...wbBtn, marginLeft: "auto", color: B.ink }}>
+            ‹ PLAN
+          </button>
         </div>
-      )}
-
-      {ticker && !loading && (
-        <div style={{ background: B.surface, border: `1px solid ${B.edge}`, borderRadius: 16, overflow: "hidden" }}>
-          <div style={{ padding: "14px 20px 10px" }}>
-            <RvCard
-              key={`${date}|${ticker}`}
-              ticker={ticker}
-              plan={plan}
-              sugg={day ? { ...daySugg, summary: daySnap?.ai_summary } : {}}
-              amPrice={daySnap && !daySnap.error ? daySnap.price : null}
-              session={session}
-              close={close}
-              chg={chg}
-              trades={trades.filter((t) => t.ticker === ticker)}
-              userId={userId}
-              date={date}
-              onSaved={onSaved}
-            />
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 14, padding: "8px 14px", borderTop: `1px solid ${B.edgeSoft}` }}>
-            <span style={eyebrow(B.ghost, 10)}>
-              {session.length
-                ? "GRADED ON 5M CLOSES, REGULAR HOURS"
-                : charts[ticker] === undefined
-                ? "LOADING BARS…"
-                : "NO 5M BARS FOR THIS DAY: GRADES NEED THE AFTER-CLOSE REFRESH (5M KEEPS ~5 DAYS)"}
-              {tf === "1" && m1Short ? ` · 1M BARS END ${rvTime(m1[m1.length - 1]).toUpperCase()} (THE MIDDAY PULL)` : ""}
-              {interval === "1" && tf !== "1" ? " · NO 1M BARS FOR THIS DAY, SHOWING 5M" : ""}
-              {barsAsOf ? ` · BARS AS OF ${new Date(barsAsOf).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).toUpperCase()} ET` : ""}
-            </span>
-          </div>
-          <SmaugChart
-            ticker={ticker}
-            chartBars={chartBars}
-            snap={daySnap}
-            draft={planDraft}
-            sugg={daySugg}
-            focusDate={date}
-            height={RV_CHART_HEIGHT}
-            loading={interval === "1" && !day}
-            tf={tf}
-            onTf={pickInterval}
-            timeframes={RV_TIMEFRAMES}
-            right={
-              <>
-                <span style={{ color: TH_CHART.axis, fontSize: 12, marginRight: 10 }}>╌ AI · ━ your plan</span>
-                <TvLink ticker={ticker} />
-              </>
-            }
-          />
+        <div style={{ display: "flex", gap: 6, padding: "4px 10px 4px 32px", ...eyebrow(B.ghost, 9.5) }}>
+          <span>SYMBOL</span>
+          <span style={{ marginLeft: "auto" }}>P/L</span>
         </div>
-      )}
+        <div style={{ borderTop: `1px solid ${B.edgeSoft}`, paddingTop: 4 }}>{rows.map(listRow)}</div>
+        {/* indicators, like TradingView's list: click a row to show/hide */}
+        <div style={{ ...eyebrow(B.ghost, 9.5), padding: "10px 12px 3px", borderTop: `1px solid ${B.edge}`, marginTop: 6 }}>
+          INDICATORS
+        </div>
+        {SLIDE_INDICATORS.map(([k, name, detail]) => (
+          <IndicatorRow key={k} name={name} detail={detail} on={inds.includes(k)} onClick={() => toggleInd(k)} />
+        ))}
+      </div>
     </div>
   );
 }
@@ -9964,10 +10110,50 @@ function thDist(v, price) {
   const d = n - Number(price);
   return `${d >= 0 ? "+" : "−"}${Math.abs(d).toFixed(2)}`;
 }
-// The distance line under a level (where the source tag used to sit)
-function ThDistTag({ value, price, tip }) {
+// Volume-profile levels from the morning scan (snapshot.volume_profile):
+// prior-day dPOC/dVAH/dVAL, the 10-session composite's cPOC/cVAH/cVAL, and the
+// composite's low-volume gaps (price tends to run through those). A plan or AI
+// level within VP_MATCH of price from one of them gets its tag, so you can see
+// when a level is also a volume level.
+const VP_MATCH = 0.001;
+const VP_TEXT = "oklch(0.8 0.05 235)"; // a quiet blue, distinct from AI purple; 7:1 on sunken
+const VP_NAMES = { POC: "point of control", VAH: "value area high", VAL: "value area low" };
+function vpLevels(vp) {
+  const out = [];
+  const add = (p, prefix, scope) =>
+    p &&
+    ["poc", "vah", "val"].forEach((k) => {
+      if (p[k] == null) return;
+      const tag = `${prefix}${k.toUpperCase()}`;
+      out.push({ price: Number(p[k]), tag, tip: `${tag}: ${scope} ${VP_NAMES[k.toUpperCase()]}, ${Number(p[k]).toFixed(2)}` });
+    });
+  add(vp?.prior_day, "d", "prior day's");
+  add(vp?.composite_10d, "c", `${vp?.composite_10d?.sessions || 10}-session`);
+  return out;
+}
+const vpGaps = (vp) => (vp?.composite_10d?.gaps || []).filter((g) => g && g.lo != null && g.hi != null);
+function vpMatch(value, vp) {
+  const n = Number(String(value ?? "").trim());
+  if (!vp || !String(value ?? "").trim() || !Number.isFinite(n)) return null;
+  const hits = vpLevels(vp).filter((l) => Math.abs(l.price - n) <= n * VP_MATCH);
+  const gap = vpGaps(vp).find((g) => n >= g.lo && n <= g.hi);
+  if (gap) hits.push({ tag: "THIN", tip: `Inside a low-volume gap, ${gap.lo.toFixed(2)}–${gap.hi.toFixed(2)}: price tends to move through it, not stop` });
+  return hits.length ? { tag: hits.map((h) => h.tag).join(" "), tip: hits.map((h) => h.tip).join("\n") } : null;
+}
+function VpTag({ value, vp }) {
+  const m = vpMatch(value, vp);
+  if (!m) return null;
+  return (
+    <span title={m.tip} style={{ fontFamily: B.mono, fontSize: 9, letterSpacing: "0.04em", color: VP_TEXT, cursor: "help", marginLeft: 4 }}>
+      {m.tag}
+    </span>
+  );
+}
+// The distance line under a level (where the source tag used to sit), plus
+// its volume-profile tag when it sits on one
+function ThDistTag({ value, price, tip, vp }) {
   const d = thDist(value, price);
-  if (!d) return null;
+  if (!d) return vp ? <div style={{ textAlign: "right", lineHeight: 1.2 }}><VpTag value={value} vp={vp} /></div> : null;
   return (
     <div
       title={tip}
@@ -9983,6 +10169,7 @@ function ThDistTag({ value, price, tip }) {
       }}
     >
       {d}
+      <VpTag value={value} vp={vp} />
     </div>
   );
 }
@@ -10299,7 +10486,7 @@ function ThCard({ item, snap, plan, userId, today, onSaved, onDraft, onClose }) 
     sugg[f] ? (
       <div title={sugg.meta?.[f]?.tip} style={{ opacity: TH_RUNG_FADE[f] }}>
         <div>{sugg[f]}</div>
-        <ThDistTag value={sugg[f]} price={price} tip={sugg.meta?.[f]?.tip} />
+        <ThDistTag value={sugg[f]} price={price} tip={sugg.meta?.[f]?.tip} vp={snap?.volume_profile} />
       </div>
     ) : (
       wlDash
@@ -10378,7 +10565,7 @@ function ThCard({ item, snap, plan, userId, today, onSaved, onDraft, onClose }) 
         fontWeight: color && draft[f] ? 700 : 400,
       }}
     />
-    {rung ? <ThDistTag value={draft[f]} price={price} tip={src?.tip} /> : <ThSourceTag src={src} />}
+    {rung ? <ThDistTag value={draft[f]} price={price} tip={src?.tip} vp={snap?.volume_profile} /> : <ThSourceTag src={src} />}
     </div>
     );
   };
@@ -10512,6 +10699,11 @@ const TH_CHART = {
   vpUpVa: "rgba(38, 166, 154, 0.55)",
   vpDownVa: "rgba(239, 83, 80, 0.55)",
   vpPoc: "#ff9800",
+  // the scan's profile levels (dPOC/cVAL...) and low-volume gaps: a quiet
+  // blue, apart from the AI's and the plan's red/green
+  pvLine: "rgba(169, 193, 220, 0.6)",
+  pvText: "#a9c1dc",
+  pvGap: "rgba(169, 193, 220, 0.08)",
   macd: "#2962ff",
   signal: "#ff6d00",
   font: "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif",
@@ -10527,17 +10719,18 @@ const TH_LINES = [
   ["s3", "S3", "support", 1],
 ];
 // key into watchlist_charts.bars, button label, legend label
+// shortest to longest, as TradingView orders them
 const TH_TIMEFRAMES = [
-  ["W", "W", "1W"],
-  ["D", "D", "1D"],
-  ["60", "1H", "1h"],
-  ["15", "15M", "15m"],
-  ["5", "5M", "5m"],
   ["1", "1M", "1m"],
+  ["5", "5M", "5m"],
+  ["15", "15M", "15m"],
+  ["60", "1H", "1h"],
+  ["D", "D", "1D"],
+  ["W", "W", "1W"],
 ];
-// Review lists 1m first; its 1m comes from the midday job's bars when it has
-// them (see RV_INTERVAL_KEY)
-const RV_TIMEFRAMES = [["1", "1M", "1m"], ...TH_TIMEFRAMES.filter(([k]) => k !== "1")];
+// Review uses the same buttons as Chart (it opens on 1m); its 1m comes from
+// the midday job's bars when it has them (see RV_INTERVAL_KEY)
+const RV_TIMEFRAMES = TH_TIMEFRAMES;
 
 // Intraday bars are epoch seconds; show them in ET, which lightweight-charts
 // can't do natively (it renders UTC).
@@ -10696,10 +10889,96 @@ function thVolumeProfilePrimitive() {
   };
 }
 
-function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, height = TH_CHART_HEIGHT, aiLabels = false, aiBold = false, view = null, indicators = [] }) {
+// The morning scan's volume-profile levels on the chart: dotted lines tagged
+// dPOC/cVAL/... at the left edge, and each low-volume gap as a faint band.
+// Fixed per day, unlike the visible-range VRVP, so they can be part of a plan.
+function thProfileLevelsPrimitive() {
+  let data = null;
+  let series = null;
+  let chart = null;
+  let requestUpdate = null;
+  const renderer = {
+    draw(target) {
+      if (!data || !series) return;
+      target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+        const w = mediaSize.width;
+        ctx.font = `10px ${TH_CHART.font}`;
+        ctx.textBaseline = "alphabetic";
+        for (const g of data.gaps) {
+          const y1 = series.priceToCoordinate(g.hi);
+          const y2 = series.priceToCoordinate(g.lo);
+          if (y1 == null || y2 == null) continue;
+          const top = Math.min(y1, y2);
+          ctx.fillStyle = TH_CHART.pvGap;
+          ctx.fillRect(0, top, w, Math.abs(y2 - y1));
+          ctx.fillStyle = TH_CHART.pvText;
+          ctx.fillText(`THIN ${g.lo.toFixed(2)}–${g.hi.toFixed(2)}`, top + 12 < 46 ? 330 : 6, top + 12);
+        }
+        ctx.strokeStyle = TH_CHART.pvLine;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([1, 3]);
+        const placed = []; // [y, right edge] of labels drawn, so close ones sit side by side
+        const pts = data.levels
+          .map((l) => ({ ...l, y: series.priceToCoordinate(l.price) }))
+          .filter((l) => l.y != null)
+          .sort((a, b) => a.y - b.y);
+        for (const l of pts) {
+          const y = Math.round(l.y) + 0.5;
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(w, y);
+          ctx.stroke();
+          const near = placed.filter(([py]) => Math.abs(py - y) < 11);
+          // clear the OHLC + VRVP legend in the top-left corner
+          const start = y < 46 ? 330 : 6;
+          const x = near.length ? Math.max(start, ...near.map(([, r]) => r + 6)) : start;
+          ctx.fillStyle = TH_CHART.pvText;
+          ctx.fillText(l.tag, x, y - 3);
+          placed.push([y, x + ctx.measureText(l.tag).width]);
+        }
+        ctx.setLineDash([]);
+      });
+    },
+  };
+  const view = { renderer: () => renderer, zOrder: () => "bottom" };
+  return {
+    attached(p) {
+      series = p.series;
+      chart = p.chart;
+      requestUpdate = p.requestUpdate;
+    },
+    detached() {
+      series = null;
+      chart = null;
+    },
+    paneViews: () => [view],
+    updateAllViews() {},
+    set(vp) {
+      data = vp ? { levels: vpLevels(vp), gaps: vpGaps(vp) } : null;
+      if (chart && requestUpdate) requestUpdate();
+    },
+  };
+}
+
+// Replay: a bar is shown when it had opened by the cutoff (epoch seconds).
+// Daily/weekly bars are dated, and only count once that session has closed, so
+// a replay at 10:13 never shows the day's own high and low.
+const replayEnd = (t) => (typeof t === "number" ? t : Date.parse(`${t}T21:00:00Z`) / 1000);
+const replayKeep = (cut) => (d) => cut == null || replayEnd(d.time) <= cut;
+
+function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, height = TH_CHART_HEIGHT, aiLabels = false, aiBold = false, view = null, indicators = [], replayCut = null, markers = [], onPickTime = null }) {
   const boxRef = useRef(null);
+  const pickRef = useRef(onPickTime);
+  pickRef.current = onPickTime;
+  const markersRef = useRef(null);
+  const chartRef = useRef(null);
+  const trackedRef = useRef([]); // [series, full data] for replay to trim
+  const cutRef = useRef(replayCut);
+  cutRef.current = replayCut;
+  const vpRecomputeRef = useRef(null);
   const seriesRef = useRef(null);
   const linesRef = useRef([]);
+  const pvRef = useRef(null);
   const [legend, setLegend] = useState(null);
   const [vpStats, setVpStats] = useState(null);
   const intraday = !["D", "W"].includes(tf);
@@ -10717,7 +10996,8 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
   const hasVol = vols.some((v) => v.value > 0);
   const paneInds = indicators.filter((k) => TH_PANE_INDS.has(k));
   const key = `${ticker}|${tf}|${bars.length}|${bars[bars.length - 1]?.time}|${focusDate || ""}|${height}|${indicators.join(",")}`;
-  const last = bars[bars.length - 1];
+  const shownBars = replayCut == null ? bars : bars.filter(replayKeep(replayCut));
+  const last = shownBars[shownBars.length - 1];
 
   useEffect(() => {
     const box = boxRef.current;
@@ -10759,6 +11039,23 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
         horzLine: { color: TH_CHART.cross, style: 3, width: 1, labelBackgroundColor: "#363a45" },
       },
     });
+    // Every series keeps its full data and is drawn trimmed to the replay
+    // cutoff. All the indicators are causal (each value uses only bars up to
+    // it), so trimming shows exactly what they read at that moment.
+    trackedRef.current = [];
+    const addSeries0 = chart.addSeries.bind(chart);
+    chart.addSeries = (...args) => {
+      const s_ = addSeries0(...args);
+      const set0 = s_.setData.bind(s_);
+      s_.setData = (data) => {
+        const entry = trackedRef.current.find(([x]) => x === s_);
+        if (entry) entry[1] = data;
+        else trackedRef.current.push([s_, data, set0]);
+        return set0(cutRef.current == null ? data : data.filter(replayKeep(cutRef.current)));
+      };
+      return s_;
+    };
+    chartRef.current = chart;
     // pre/post-market shading, like TradingView: a full-height histogram on
     // its own hidden scale, added first so it sits behind the candles
     if (intraday) {
@@ -10898,6 +11195,22 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       setLegend(k != null ? byTime.get(k) || null : null);
     };
     chart.subscribeCrosshairMove(onMove);
+    // replay: a click on a (visible, so past) bar moves the cutoff back to it
+    const onClick = (param) => {
+      const t = param?.time;
+      if (t == null || !pickRef.current) return;
+      const key = typeof t === "object" ? `${t.year}-${String(t.month).padStart(2, "0")}-${String(t.day).padStart(2, "0")}` : t;
+      pickRef.current(replayEnd(key));
+    };
+    chart.subscribeClick(onClick);
+
+    markersRef.current = createSeriesMarkers(series, []);
+
+    // the scan's fixed profile levels and gaps (always on; data set below)
+    const pv = thProfileLevelsPrimitive();
+    series.attachPrimitive(pv);
+    pv.set(snap?.volume_profile || null);
+    pvRef.current = pv;
 
     // visible-range volume profile: recomputed whenever the view scrolls/zooms
     let vpRange = null;
@@ -10907,13 +11220,16 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       const recompute = () => {
         const r = chart.timeScale().getVisibleLogicalRange();
         if (!r) return;
+        const cut = cutRef.current;
+        const lastIdx = cut == null ? rows.length - 1 : rows.filter((x) => replayEnd(x[0]) <= cut).length - 1;
         const from = Math.max(0, Math.floor(r.from));
-        const to = Math.min(rows.length - 1, Math.ceil(r.to));
+        const to = Math.min(lastIdx, Math.ceil(r.to));
         const prof = thVolumeProfile(rows.slice(from, to + 1));
         vp.set(prof);
         setVpStats(prof ? { poc: prof.poc, vah: prof.vah, val: prof.val } : null);
       };
       vpRange = () => recompute();
+      vpRecomputeRef.current = recompute;
       chart.timeScale().subscribeVisibleLogicalRangeChange(vpRange);
       recompute();
     } else setVpStats(null);
@@ -10925,14 +11241,70 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
     return () => {
       ro.disconnect();
       chart.unsubscribeCrosshairMove(onMove);
+      chart.unsubscribeClick(onClick);
       if (vpRange) chart.timeScale().unsubscribeVisibleLogicalRangeChange(vpRange);
       seriesRef.current = null;
+      pvRef.current = null;
+      chartRef.current = null;
+      markersRef.current = null;
+      trackedRef.current = [];
+      vpRecomputeRef.current = null;
       linesRef.current = [];
       chart.remove();
     };
     // `key` captures everything about `bars` that matters
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
+
+  useEffect(() => {
+    pvRef.current?.set(snap?.volume_profile || null);
+  }, [snap?.volume_profile, key]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // markers (Break & retest, Smaug model): snapped to the bar of this
+  // timeframe they fall in, and hidden past the replay cutoff
+  useEffect(() => {
+    const m = markersRef.current;
+    if (!m) return;
+    if (!intraday || !markers.length) return m.setMarkers([]);
+    const times = bars.map((b) => b.time);
+    const span = times.length > 1 ? times[1] - times[0] : 60;
+    const snapTo = (t) => {
+      let lo = 0;
+      let hi = times.length - 1;
+      if (t < times[0]) return null;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (times[mid] <= t) lo = mid;
+        else hi = mid - 1;
+      }
+      return t - times[lo] < Math.max(span, 3600) ? times[lo] : null;
+    };
+    m.setMarkers(
+      markers
+        .filter((x) => replayCut == null || x.time <= replayCut)
+        .map((x) => ({ ...x, time: snapTo(x.time) }))
+        .filter((x) => x.time != null)
+        .sort((a, b) => a.time - b.time)
+    );
+  }, [markers, replayCut, key]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // replay: trim every series to the cutoff and keep the newest bar in view
+  const replayOn = replayCut != null;
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const ts = chart.timeScale();
+    const before = ts.getVisibleLogicalRange();
+    trackedRef.current.forEach(([, data, set0]) => set0(replayCut == null ? data : data.filter(replayKeep(replayCut))));
+    if (replayCut != null && before) {
+      const idx = bars.filter(replayKeep(replayCut)).length - 1;
+      const width = Math.max(30, before.to - before.from);
+      // re-center when the cutoff is off screen or near the right edge
+      if (idx > before.to - 4 || idx < before.from) ts.setVisibleLogicalRange({ from: idx - width * 0.8, to: idx + width * 0.2 });
+      else ts.setVisibleLogicalRange(before);
+    }
+    vpRecomputeRef.current?.();
+  }, [replayCut, replayOn, key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // lines: redrawn whenever the plan or the AI values change
   useEffect(() => {
@@ -11078,7 +11450,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
 // like something you entered. USE AI ↓ copies the AI row into your empty fields.
 const PS_H = { group: 15, sub: 15, ai: 26, you: 30 }; // fixed row heights keep every column aligned
 function ThPlanStrip(props) {
-  const { item, snap } = props;
+  const { item, snap, aiRead } = props;
   const { draft, set, commit, fill, sugg, status, statusText, statusColor } = useThDraft(props);
   const price = snap && !snap.error ? snap.price : null;
   const sub = (label) => (
@@ -11214,11 +11586,28 @@ function ThPlanStrip(props) {
         </div>
       </div>
       {group("RESISTANCE", B.red, WASH_RESIST, [num("r1", "R1"), num("r2", "R2"), num("r3", "R3")])}
-      <div style={{ flex: "1 1 220px", display: "flex", flexDirection: "column", gap: 2 }}>
+      <div style={{ flex: "1 1 220px", minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
         {groupLabel("YOUR READ", B.amber, 4)}
-        <div style={{ display: "flex", flexDirection: "column", padding: "3px 0 5px" }}>
+        <div style={{ display: "flex", flexDirection: "column", minWidth: 0, padding: "3px 0 5px" }}>
           <span style={{ height: PS_H.sub }} />
           <div style={{ height: PS_H.ai, display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 10 }}>
+            {/* the AI's read, in the AI row like its other values; full text on hover */}
+            <span
+              title={aiRead || undefined}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                padding: "0 4px",
+                fontSize: 13,
+                color: aiRead ? B.muted : B.ghost,
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                cursor: aiRead ? "help" : "default",
+              }}
+            >
+              {aiRead || "—"}
+            </span>
             <button
               onClick={fill}
               disabled={!sugg.source}
@@ -11270,6 +11659,8 @@ const SLIDE_INDICATORS = [
   ["ema", "EMA 9/21", "close"],
   ["vwap", "VWAP", "session, hlc3 · intraday"],
   ["vp", "Volume Profile", "visible range, 60 rows, VA 70%"],
+  ["brt", "Break & retest", "midday script's setups · ✓ passed every filter"],
+  ["model", "Smaug model", "L / S / X from the latest entry model · SPY"],
   ["rsi", "RSI", "14, close"],
   ["macd", "MACD", "12, 26, close, 9"],
 ];
@@ -11385,6 +11776,30 @@ function SmaugChart({
   const inds = indsProp ?? prefs.inds;
   const toggleInd = onToggleInd ?? prefs.toggleInd;
   const [menu, setMenu] = useState(false);
+  const replay = useReplay(chartBars?.[tf], focusDate, `${ticker}|${focusDate || ""}`);
+  const { markers: signalMarkers, notes: markerNotes, patterns } = useChartMarkers(ticker, focusDate, inds, chartBars?.["1"] || chartBars?.[tf]);
+  // Pattern badges on the last 3 closed candles only, like the Pine labels
+  // (the replay's candle counts as closed: replay steps whole bars). The
+  // patterns are 1m features, so they show on the 1m chart only.
+  const markers = useMemo(() => {
+    if (tf !== "1" || !patterns.length) return signalMarkers;
+    const rows = (chartBars?.["1"] || []).filter((b) => b && b[4] != null && (replay.cut == null || b[0] <= replay.cut));
+    const last3 = new Set(rows.slice(-3).map((b) => b[0]));
+    const hits = patterns.filter((p) => last3.has(p.time));
+    return [
+      ...signalMarkers,
+      ...hits.flatMap((hit) =>
+        hit.badges.map(([, code, bearish]) => ({
+          time: hit.time,
+          position: bearish ? "aboveBar" : "belowBar",
+          shape: "square",
+          // bias tint, muted so a badge never reads as an L/S arrow; doji is neutral
+          color: code === "DJ" ? "#787b86" : bearish ? "rgba(242, 54, 69, 0.6)" : "rgba(8, 153, 129, 0.6)",
+          text: code,
+        }))
+      ),
+    ];
+  }, [signalMarkers, patterns, tf, chartBars, replay.cut]);
   const menuRef = useRef(null);
   useEffect(() => {
     if (!menu) return;
@@ -11459,9 +11874,16 @@ function SmaugChart({
             </div>
           </>
         )}
+        {sep}
+        <ReplayControls replay={replay} dayPicker={!focusDate} />
         <span style={{ marginLeft: "auto" }} />
         {right}
       </div>
+      {markerNotes.length > 0 && (
+        <div style={{ padding: "5px 14px", borderBottom: `1px solid ${TH_CHART.edge}`, fontFamily: TH_CHART.font, fontSize: 12, color: TH_CHART.axis }}>
+          {markerNotes.join(" · ")}
+        </div>
+      )}
       {loading ? (
         <div
           style={{
@@ -11488,9 +11910,358 @@ function SmaugChart({
           aiBold={["1", "5", "15"].includes(tf)}
           view={SLIDE_VIEW[tf]}
           indicators={inds}
+          replayCut={replay.cut}
+          markers={markers}
+          onPickTime={replay.cut == null ? null : (t) => t <= replay.cut && replay.jump(t)}
         />
       )}
     </div>
+  );
+}
+
+// ---------- chart markers ----------
+// Two marker indicators, each read from where it's already computed rather
+// than re-implemented here:
+// - Break & retest: `midday_setups`, written by midday_review.py with the
+//   Scalping strategy's default rules. Arrow at the entry bar (✓ passed every
+//   filter, ✗ failed one or more: see `failed`), then a dot at the exit with
+//   the R result. The script runs at 2pm on the morning's bars, so later
+//   setups and outcomes aren't there.
+// - Smaug model: the latest `entry_models` rules over the pipeline's SPY bars
+//   (`bars`, with features), via deriveSignals() as the Indicator page does.
+//   SPY only, and a day appears once the evening pipeline has run.
+const etDateOf = (sec) => new Date(sec * 1000).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+
+// Candle-pattern badges, read from the pipeline's stored pat_* features (the
+// formulas transcribed from candles_1/2/3.pine). One badge per fragment, in
+// that fragment's if/else precedence, as the Pine labels draw them.
+const PAT_BADGES = [
+  [
+    ["pat_marubozu_bull", "MU", false, "Bullish Marubozu: full body, no wicks"],
+    ["pat_marubozu_bear", "MU", true, "Bearish Marubozu: full body, no wicks"],
+    ["pat_hammer", "HM", false, "Hammer: long lower wick, potential bullish reversal"],
+    ["pat_shooting_star", "SS", true, "Shooting Star: long upper wick, potential bearish reversal"],
+    ["pat_doji", "DJ", false, "Doji: open ≈ close, indecision"],
+  ],
+  [
+    ["pat_bull_engulf", "EN", false, "Bullish Engulfing"],
+    ["pat_bear_engulf", "EN", true, "Bearish Engulfing"],
+    ["pat_bull_harami", "HR", false, "Bullish Harami"],
+    ["pat_bear_harami", "HR", true, "Bearish Harami"],
+  ],
+  [
+    ["pat_morning_star", "MS", false, "Morning Star"],
+    ["pat_evening_star", "EV", true, "Evening Star"],
+    ["pat_three_soldiers", "3S", false, "Three White Soldiers"],
+    ["pat_three_crows", "3C", true, "Three Black Crows"],
+  ],
+];
+const patBadges = (features) =>
+  features ? PAT_BADGES.map((group) => group.find(([f]) => features[f] === 1)).filter(Boolean) : [];
+
+function useChartMarkers(ticker, focusDate, inds, rows) {
+  const wantBrt = inds.includes("brt");
+  const wantModel = inds.includes("model") && ticker === "SPY";
+  const dates = useMemo(() => {
+    if (focusDate) return [focusDate];
+    const set = new Set((rows || []).filter((b) => typeof b?.[0] === "number").map((b) => etDateOf(b[0])));
+    return [...set].sort().slice(-5);
+  }, [focusDate, rows]);
+  const dateKey = dates.join(",");
+  const [setups, setSetups] = useState([]);
+  const [setupsLoaded, setSetupsLoaded] = useState(false);
+  const [signals, setSignals] = useState([]);
+  const [modelMissing, setModelMissing] = useState([]); // days with no feature bars yet
+  const [patterns, setPatterns] = useState([]); // [{ time, badges }] for bars with a pattern
+
+  useEffect(() => {
+    setSetupsLoaded(false);
+    if (!wantBrt || !dates.length) return setSetups([]);
+    let live = true;
+    supabase
+      .from("midday_setups")
+      .select("side,level,level_tags,entry_at,entry,passed,failed,outcome,exit_at,r_multiple")
+      .eq("ticker", ticker)
+      .gte("run_date", dates[0])
+      .lte("run_date", dates[dates.length - 1])
+      .then(({ data }) => {
+        if (!live) return;
+        setSetups(data || []);
+        setSetupsLoaded(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [wantBrt, ticker, dateKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    setModelMissing([]);
+    if (!wantModel || !dates.length) {
+      setPatterns([]);
+      return setSignals([]);
+    }
+    let live = true;
+    (async () => {
+      const { data: model } = await supabase
+        .from("entry_models")
+        .select("rules")
+        .order("generated_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (!model?.rules) return live && setSignals([]);
+      const out = [];
+      const missing = [];
+      const pats = [];
+      // one session at a time, as deriveSignals expects; paged past the
+      // 1000-row cap (a full extended-hours day is ~960 bars)
+      for (const day of dates) {
+        const rowsOfDay = [];
+        for (let from = 0; ; from += 1000) {
+          const { data } = await supabase
+            .from("bars")
+            .select("ts,open,high,low,close,features")
+            .gte("ts", `${day}T00:00:00Z`)
+            .lt("ts", `${day}T23:59:59.999Z`)
+            .order("ts", { ascending: true })
+            .range(from, from + 999);
+          rowsOfDay.push(...(data || []));
+          if (!data || data.length < 1000) break;
+        }
+        // a day counts once its regular session is in (15:00Z is after the open in either DST state)
+        if (!rowsOfDay.some((r) => r.ts >= `${day}T15:00:00`)) missing.push(day);
+        out.push(...deriveSignals(rowsOfDay, model.rules));
+        rowsOfDay.forEach((r) => {
+          const badges = patBadges(r.features);
+          if (badges.length) pats.push({ time: Math.floor(new Date(r.ts).getTime() / 1000), badges });
+        });
+      }
+      if (!live) return;
+      setSignals(out);
+      setPatterns(pats);
+      setModelMissing(missing);
+    })();
+    return () => {
+      live = false;
+    };
+  }, [wantModel, dateKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  return useMemo(() => {
+    const sec = (ts) => Math.floor(new Date(ts).getTime() / 1000);
+    const out = [];
+    if (wantBrt)
+      setups.forEach((x) => {
+        const short = x.side === "Short";
+        out.push({
+          time: sec(x.entry_at),
+          position: short ? "aboveBar" : "belowBar",
+          shape: short ? "arrowDown" : "arrowUp",
+          color: x.passed ? (short ? TH_CHART.down : TH_CHART.up) : TH_CHART.axis,
+          text: `${x.passed ? "✓" : "✗"} ${Number(x.level).toFixed(2)}`,
+        });
+        if (x.exit_at && x.r_multiple != null && x.outcome !== "open")
+          out.push({
+            time: sec(x.exit_at),
+            position: "inBar",
+            shape: "circle",
+            color: x.r_multiple >= 0 ? TH_CHART.up : TH_CHART.down,
+            text: `${x.r_multiple >= 0 ? "+" : "−"}${Math.abs(x.r_multiple).toFixed(1)}R`,
+          });
+      });
+    if (wantModel)
+      signals.forEach((sg) => {
+        const st = { long: ["L", "belowBar", TH_CHART.up, "arrowUp"], short: ["S", "aboveBar", TH_CHART.down, "arrowDown"], exit: ["X", "inBar", "#ff9800", "circle"] }[sg.kind];
+        out.push({ time: sec(sg.bar.ts), text: st[0], position: st[1], color: st[2], shape: st[3] });
+      });
+    // why an indicator that's on shows nothing
+    const notes = [];
+    const md = (d) => new Date(`${d}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    if (inds.includes("model") && ticker !== "SPY") notes.push("Smaug model runs on SPY only");
+    if (wantModel && modelMissing.length)
+      notes.push(`Smaug model: no feature bars for ${modelMissing.map(md).join(", ")} yet (the evening pipeline adds each session)`);
+    if (wantBrt && setupsLoaded && !setups.length)
+      notes.push(`Break & retest: no setups found${focusDate ? ` on ${md(focusDate)}` : ""} (the 2pm script covers 09:35–11:30)`);
+    return { markers: out, notes, patterns };
+  }, [wantBrt, wantModel, setups, setupsLoaded, signals, modelMissing, patterns, inds, ticker, focusDate]);
+}
+
+// ---------- chart replay ----------
+// Bar-by-bar replay: the chart hides everything after a cutoff time, which
+// steps forward one bar of the current timeframe at a time (or plays). The
+// morning's levels, the plan and the profile lines stay up, since they were
+// known before the open. The cutoff is a time, not a bar index, so switching
+// timeframe mid-replay keeps the same moment. Keys while on: , and . step,
+// space plays/pauses (ignored while typing).
+const REPLAY_SPEEDS = [
+  [1, "1×", 1000],
+  [3, "3×", 333],
+  [10, "10×", 100],
+];
+function useReplay(rows, focusDate, resetKey) {
+  const [cut, setCut] = useState(null);
+  const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState(1);
+  const times = (rows || []).filter((b) => b && b[4] != null).map((b) => replayEnd(b[0]));
+  const timesRef = useRef(times);
+  timesRef.current = times;
+
+  // leaving the ticker or day ends the replay
+  useEffect(() => {
+    setCut(null);
+    setPlaying(false);
+  }, [resetKey]);
+
+  const step = (d) =>
+    setCut((c) => {
+      const t = timesRef.current;
+      if (c == null || !t.length) return c;
+      let i = t.findIndex((x) => x > c) - 1; // index of the bar at the cutoff
+      if (i < -1) i = t.length - 1;
+      // no more bars ahead (this timeframe's data may end before the cutoff,
+      // e.g. 5m stored at 08:37 while 1m runs to 13:56): stay put
+      if (d > 0 && i + d >= t.length) {
+        setPlaying(false);
+        return c;
+      }
+      return t[Math.max(0, i + d)];
+    });
+  // 09:30 ET on the focused day, else on the latest day loaded
+  // (daily/weekly bars: 40% in, since a day has one bar)
+  const startAt = () => {
+    const t = timesRef.current;
+    if (!t.length) return null;
+    const rth = (x) => {
+      const hm = new Date(x * 1000).toLocaleTimeString("en-GB", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit" });
+      return hm >= "09:30" && hm < "16:00";
+    };
+    // the latest day with a regular-hours bar (today may be premarket only)
+    const day = focusDate || [...t].reverse().find(rth);
+    const dayKey = typeof day === "number" ? etDateOf(day) : day;
+    const open = t.find((x) => etDateOf(x) === dayKey && rth(x));
+    return open ?? t[Math.floor(t.length * 0.4)];
+  };
+  const start = () => {
+    setCut(startAt());
+    setPlaying(false);
+  };
+  const stop = () => {
+    setCut(null);
+    setPlaying(false);
+  };
+
+  useEffect(() => {
+    if (!playing) return;
+    const ms = REPLAY_SPEEDS.find(([k]) => k === speed)?.[2] || 1000;
+    const id = setInterval(() => step(1), ms);
+    return () => clearInterval(id);
+  }, [playing, speed]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (cut == null) return;
+    const onKey = (e) => {
+      const tag = (e.target.tagName || "").toLowerCase();
+      if (["input", "textarea", "select"].includes(tag) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === ".") step(1);
+      else if (e.key === ",") step(-1);
+      else if (e.key === " ") {
+        e.preventDefault();
+        setPlaying((p) => !p);
+      } else return;
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [cut == null]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // jump to a time (slider, chart click, day picker); pauses playback
+  const jump = (t) => {
+    if (t == null) return;
+    setPlaying(false);
+    setCut(t);
+  };
+  const days = [...new Set(times.map(etDateOf))];
+  const cutDay = cut == null ? null : etDateOf(cut);
+  const dayTimes = cutDay ? times.filter((x) => etDateOf(x) === cutDay) : [];
+  // a day's open (first bar at/after 09:30 ET), else its first bar
+  const jumpDay = (d) => {
+    const ts = times.filter((x) => etDateOf(x) === d);
+    const open = ts.find((x) => new Date(x * 1000).toLocaleTimeString("en-GB", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit" }) >= "09:30");
+    jump(open ?? ts[0]);
+  };
+  return { cut, playing, speed, setSpeed, setPlaying, step, start, stop, jump, jumpDay, days, cutDay, dayTimes, empty: !times.length };
+}
+
+function ReplayControls({ replay, dayPicker = false }) {
+  const { cut, playing, speed, setSpeed, setPlaying, step, start, stop, empty, jump, jumpDay, days, cutDay, dayTimes } = replay;
+  const btn = (label, onClick, tip, on = false) => (
+    <button
+      onClick={onClick}
+      title={tip}
+      style={{
+        ...tbBtn,
+        padding: "4px 8px",
+        color: on ? TH_CHART.active : TH_CHART.text,
+        background: on ? "rgba(41, 98, 255, 0.12)" : "transparent",
+      }}
+    >
+      {label}
+    </button>
+  );
+  if (cut == null) {
+    return (
+      <button
+        onClick={start}
+        disabled={empty}
+        title="Replay the bars one at a time from the open, with only what was known at each moment"
+        style={{ ...tbBtn, color: empty ? TH_CHART.axis : TH_CHART.text }}
+      >
+        <span style={{ marginRight: 5 }}>⏪</span>Replay
+      </button>
+    );
+  }
+  const when = new Date(cut * 1000).toLocaleString("en-US", {
+    timeZone: "America/New_York",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+      {btn("⏮", start, "Back to the open")}
+      {btn("◀", () => step(-1), "One bar back ( , )")}
+      {btn(playing ? "⏸" : "▶", () => setPlaying(!playing), "Play / pause (space)", playing)}
+      {btn("▶|", () => step(1), "One bar forward ( . )")}
+      {REPLAY_SPEEDS.map(([k, label]) => btn(label, () => setSpeed(k), `${label} speed`, speed === k))}
+      {dayPicker && days.length > 1 && (
+        <select
+          value={cutDay || ""}
+          onChange={(e) => jumpDay(e.target.value)}
+          aria-label="Replay day"
+          title="Replay another day (jumps to its open)"
+          style={{ ...tbBtn, background: TH_CHART.bg, border: `1px solid ${TH_CHART.edge}`, padding: "3px 6px", marginLeft: 6, cursor: "pointer" }}
+        >
+          {days.map((d) => (
+            <option key={d} value={d}>
+              {new Date(`${d}T12:00:00`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}
+            </option>
+          ))}
+        </select>
+      )}
+      {dayTimes.length > 1 && (
+        <input
+          type="range"
+          min={0}
+          max={dayTimes.length - 1}
+          value={Math.max(0, dayTimes.findIndex((x) => x > cut) === -1 ? dayTimes.length - 1 : dayTimes.findIndex((x) => x > cut) - 1)}
+          onChange={(e) => jump(dayTimes[Number(e.target.value)])}
+          aria-label="Replay time"
+          title="Drag to set the time (or click a candle to jump back to it)"
+          style={{ width: 130, marginLeft: 8, accentColor: TH_CHART.active, cursor: "pointer" }}
+        />
+      )}
+      <span style={{ color: TH_CHART.text, fontSize: 12.5, fontVariantNumeric: "tabular-nums", padding: "0 8px" }}>{when} ET</span>
+      {btn("✕ Exit", stop, "Leave replay and show every bar")}
+    </span>
   );
 }
 
@@ -11509,7 +12280,94 @@ function TvLink({ ticker }) {
   );
 }
 
-function WatchlistSlides() {
+// Size a SmaugChart to what's left of the window below `ref`, panes included
+// (Chart and Review). Returns [ref for the chart's wrapper, height].
+function useFitChartHeight(inds) {
+  const ref = useRef(null);
+  const [vh, setVh] = useState(() => window.innerHeight);
+  const [top, setTop] = useState(260);
+  useEffect(() => {
+    let t;
+    const onResize = () => {
+      clearTimeout(t);
+      t = setTimeout(() => setVh(window.innerHeight), 150);
+    };
+    window.addEventListener("resize", onResize);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener("resize", onResize);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el) setTop(Math.round(el.getBoundingClientRect().top + window.scrollY));
+  });
+  const paneCount = inds.filter((k) => TH_PANE_INDS.has(k)).length;
+  return [ref, Math.max(SLIDE_CHART_MIN, vh - top - 62 - paneCount * TH_PANE_HEIGHT)];
+}
+
+// Days with something to review: plan days and trade days, newest first
+function useReviewDays() {
+  const [days, setDays] = useState(null);
+  useEffect(() => {
+    (async () => {
+      const [p, j] = await Promise.all([
+        supabase.from("watchlist_plans").select("plan_date").order("plan_date", { ascending: false }).limit(400),
+        supabase.from("journal_entries").select("date").order("date", { ascending: false }).limit(400),
+      ]);
+      setDays(
+        [...new Set([...(p.data || []).map((r) => r.plan_date), ...(j.data || []).map((r) => r.date)])]
+          .sort()
+          .reverse()
+          .slice(0, 30)
+      );
+    })();
+  }, []);
+  return days;
+}
+
+// The Chart page. One layout, two modes picked by the day in the header:
+// "plan" is today's thesis walk-through (WatchlistSlides); a date reviews that
+// day's plan against its session (ReviewTab), today included. The Review route
+// opens here on the latest day with something to review.
+function ChartTab({ review = false }) {
+  const today = etToday();
+  const days = useReviewDays();
+  const [sel, setSel] = useState(review ? null : "plan");
+  // today if there's a plan or a trade to review, else the latest day that has one
+  const latest = days ? (days.includes(today) ? today : days[0] || today) : null;
+  useEffect(() => {
+    if (sel == null && latest) setSel(latest);
+  }, [latest]); // eslint-disable-line react-hooks/exhaustive-deps
+  const dayName = (d) =>
+    new Date(`${d}T12:00:00`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+  const past = (days || []).filter((d) => d !== today);
+  const picker = (
+    <select
+      value={sel || ""}
+      onChange={(e) => setSel(e.target.value)}
+      aria-label="Day"
+      title="Today's plan, or a day to review"
+      style={{ ...thInput, width: "auto", cursor: "pointer", fontFamily: B.mono, fontSize: 12, padding: "3px 8px" }}
+    >
+      <option value="plan">Today · {dayName(today)} · plan</option>
+      {(days || []).includes(today) && <option value={today}>Today · review</option>}
+      {past.map((d) => (
+        <option key={d} value={d}>
+          {dayName(d)} · review
+        </option>
+      ))}
+    </select>
+  );
+  if (sel == null) return <div style={{ color: B.ghost, fontFamily: B.sans, padding: 20 }}>Loading…</div>;
+  return sel === "plan" ? (
+    <WatchlistSlides dayPicker={picker} onReview={() => setSel(latest || today)} />
+  ) : (
+    <ReviewTab date={sel} dayPicker={picker} onPlan={() => setSel("plan")} />
+  );
+}
+
+function WatchlistSlides({ dayPicker, onReview }) {
   const th = useThesisData();
   const { list = [], snaps = {}, plans = {}, today, loading } = th;
   const [idx, setIdx] = useState(0);
@@ -11543,28 +12401,7 @@ function WatchlistSlides() {
 
   const go = (d) => setIdx(Math.max(0, Math.min(n - 1, i + d)));
 
-  // size the chart to what's left of the window below it, panes included
-  const chartWrap = useRef(null);
-  const [vh, setVh] = useState(() => window.innerHeight);
-  const [chartTop, setChartTop] = useState(260);
-  useEffect(() => {
-    let t;
-    const onResize = () => {
-      clearTimeout(t);
-      t = setTimeout(() => setVh(window.innerHeight), 150);
-    };
-    window.addEventListener("resize", onResize);
-    return () => {
-      clearTimeout(t);
-      window.removeEventListener("resize", onResize);
-    };
-  }, []);
-  useLayoutEffect(() => {
-    const el = chartWrap.current;
-    if (el) setChartTop(Math.round(el.getBoundingClientRect().top + window.scrollY));
-  });
-  const paneCount = inds.filter((k) => TH_PANE_INDS.has(k)).length;
-  const chartH = Math.max(SLIDE_CHART_MIN, vh - chartTop - 62 - paneCount * TH_PANE_HEIGHT);
+  const [chartWrap, chartH] = useFitChartHeight(inds);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -11575,11 +12412,11 @@ function WatchlistSlides() {
       // ↑ = longer timeframe, ↓ = shorter; 1–6 jump straight to one
       if (e.key === "ArrowUp") {
         e.preventDefault();
-        tfStep(-1);
+        tfStep(1);
       }
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        tfStep(1);
+        tfStep(-1);
       }
       const k = Number(e.key);
       if (k >= 1 && k <= TH_TIMEFRAMES.length) pickTf(TH_TIMEFRAMES[k - 1][0]);
@@ -11709,6 +12546,7 @@ function WatchlistSlides() {
               )}
             </div>
             <div style={{ display: "flex", gap: 10, marginTop: 6, alignItems: "center", flexWrap: "wrap" }}>
+              {dayPicker}
               <span style={eyebrow(hotInfo.hot ? B.amber : B.faint, 10.5)}>
                 {hotInfo.hot ? `🔥 HOT TODAY · ${hotInfo.by}` : groupLabel(item).toUpperCase()}
               </span>
@@ -11722,12 +12560,6 @@ function WatchlistSlides() {
               )}
             </div>
           </div>
-          {why && (
-            <div style={{ flex: "1 1 320px", maxWidth: 640, marginLeft: "auto", fontSize: 13.5, lineHeight: 1.45, color: B.muted }}>
-              <span style={{ ...eyebrow(B.purple, 10), marginRight: 8 }}>AI</span>
-              {why}
-            </div>
-          )}
         </div>
         <div style={{ padding: "0 20px 12px" }}>
           <ThPlanStrip
@@ -11739,6 +12571,7 @@ function WatchlistSlides() {
             today={today}
             onSaved={th.onSaved}
             onDraft={setDraft}
+            aiRead={why}
           />
         </div>
 
@@ -11809,8 +12642,8 @@ function WatchlistSlides() {
             THESIS {doneCount} OF {n}
           </span>
           <button
-            onClick={() => (window.location.hash = `#/${tabSlug("Review")}`)}
-            title="Review the day's plan against the session"
+            onClick={onReview}
+            title="Review today's plan against the session"
             style={{ ...wbBtn, marginLeft: "auto", color: B.ink }}
           >
             REVIEW ›
@@ -12404,6 +13237,475 @@ function WatchlistBoard({ open, onOpen, renderPanel, statusOf, onListChange, act
   );
 }
 
+// ---------- strategies ----------
+// The trader's own written strategies, one page each under Strategies in the
+// sidebar. A strategy is a thesis plus rules grouped by section; each rule has
+// a plain-English line, an on/off switch and optional parameters. The switches
+// and parameters are there for tuning against charts and backtests; a rule
+// with no parameters is a checklist item (the AI reads it, the trader ticks it,
+// nothing computes it). Stored one row per strategy in `strategies`; journal
+// trades are tagged with the slug. The AI routines read the same rows.
+//
+// Leaf names carry " Strategy" so they don't collide with the scanner pages of
+// the same name (Whale Action, Roaring Kitty, Merger Arb, Lab); the sidebar
+// shows the short name (NAV_SHORT).
+const STRATEGY_PAGES = {
+  "Scalping Strategy": "scalping",
+  "Whales Strategy": "whales",
+  "Roaring Kitty Strategy": "roaring-kitty",
+  "Merger Arb Strategy": "merger-arb",
+  "Lab Strategy": "lab",
+};
+const NAV_SHORT = Object.fromEntries(Object.keys(STRATEGY_PAGES).map((k) => [k, k.replace(/ Strategy$/, "")]));
+const STRATEGY_SECTIONS = ["Setup", "Entry", "Filters", "Stop", "Target", "Timing", "Instrument"];
+
+// A rule as stored: { id, section, text, on, params: [{ key, label, value }] }.
+// `value` stays a string (times like 09:35 are values too); the backtest parses.
+const stratId = () => Math.random().toString(36).slice(2, 10);
+const sRule = (section, text, params = [], on = true) => ({
+  id: stratId(),
+  section,
+  text,
+  on,
+  params: params.map(([key, label, value]) => ({ key, label, value: String(value) })),
+});
+
+// First drafts. Scalping is the SPY strategy agreed on 2026-12-13: a strict
+// break/hold/retest trigger, then weighted evidence. A `weight` of "auto" means
+// the backtest sets it from data (lift on reaching 2.5R before the stop); the
+// trader can pin a number instead. The scanner strategies start from what
+// Erebor's backtests found; Lab is the charter the Lab is held to. All of it
+// is meant to be edited.
+const WEIGHT_AUTO = ["weight", "weight", "auto"];
+const STRATEGY_SEEDS = {
+  scalping: {
+    name: "Scalping",
+    thesis:
+      "SPY only. Trade a break, hold and retest of a key level on 0DTE options, with the 9/21 EMAs. Every level type and every confirmation earns its weight from the backtest, not from opinion; a setup is taken when its score clears a tuned cutoff.",
+    rules: [
+      sRule("Setup", "Prior session: high, low and close (PDH, PDL, PDC)", [WEIGHT_AUTO]),
+      sRule("Setup", "Premarket high and low (PMH, PML)", [WEIGHT_AUTO]),
+      sRule("Setup", "Higher timeframe: prior-week high/low and daily swing pivots", [WEIGHT_AUTO]),
+      sRule("Setup", "Opening range: first 5m and first 15m high/low (OR5, OR15)", [WEIGHT_AUTO]),
+      sRule("Setup", "Volume profile: dPOC/dVAH/dVAL and 20-day cPOC/cVAH/cVAL, tested as its own group", [WEIGHT_AUTO]),
+      sRule("Setup", "Round numbers: $5 strikes only", [WEIGHT_AUTO]),
+      sRule("Setup", "Levels this close together merge into one zone and keep every tag", [
+        ["cluster_tol", "merge within (× ATR 1m)", 0.25],
+      ]),
+      sRule("Entry", "Break: a 1m candle closes beyond the level by a buffer", [
+        ["break_buffer", "break buffer (× ATR 1m)", 0.1],
+      ]),
+      sRule("Entry", "Hold: the next candles don't close back through the level", [["hold_bars", "hold (bars)", 2]]),
+      sRule("Entry", "Retest: price comes back to the level without closing through it", [
+        ["retest_tol", "retest tolerance (× ATR 1m)", 0.1],
+        ["retest_bars", "retest within (bars)", 20],
+      ]),
+      sRule("Entry", "Enter at the retest candle's close, filled at the next candle's open"),
+      sRule("Entry", "Score: volume on the break candle", [["vol_z", "vol_z at least", 1], WEIGHT_AUTO]),
+      sRule("Entry", "Score: retest volume dries up (below the break candle's)", [WEIGHT_AUTO]),
+      sRule("Entry", "Score: bias-matching candle pattern on the retest or the candle before it", [WEIGHT_AUTO]),
+      sRule("Entry", "Score: wick rejection at the level, close in the top/bottom third", [WEIGHT_AUTO]),
+      sRule("Entry", "Score: 1m 9/21 EMAs aligned with the trade", [WEIGHT_AUTO]),
+      sRule("Entry", "Score: 5m 9/21 EMAs aligned with the trade", [WEIGHT_AUTO]),
+      sRule("Entry", "Take the setup when level weight + score clears the cutoff", [["cutoff", "score at least", "auto"]]),
+      sRule("Filters", "Confirmation: higher timeframe (1H and daily trend) aligned", [WEIGHT_AUTO]),
+      sRule("Filters", "Confirmation: RSI on the trade's side of a threshold", [["rsi", "RSI(14) vs", 50], WEIGHT_AUTO]),
+      sRule("Filters", "Confirmation: price on the trade's side of session VWAP", [WEIGHT_AUTO]),
+      sRule("Stop", "Stop beyond the retest candle (or the level minus a buffer), whichever is further", [
+        ["stop_buffer", "stop buffer (× ATR 1m)", 0.05],
+      ]),
+      sRule("Target", "Take profit at a fixed reward:risk", [["rr", "reward:risk", 2.5]]),
+      sRule(
+        "Target",
+        "Later, with more contracts: scale out at 2.5R, at the next key levels, and on a 5m 9/21 cross",
+        [],
+        false
+      ),
+      sRule("Timing", "Entry window, flat by end of day", [
+        ["start", "from (ET)", "09:35"],
+        ["end", "until (ET)", "12:30"],
+        ["flat", "flat by (ET)", "15:45"],
+      ]),
+      sRule("Instrument", "SPY ATM 0DTE options"),
+    ],
+  },
+  whales: {
+    name: "Whales",
+    thesis:
+      "Outsized options volume marks a name that's about to move, not which way it closes. Trade the spike and sell into it; never hold.",
+    rules: [
+      sRule("Setup", "Whale flow: day's option volume against open interest", [["vol_oi", "volume ÷ OI at least", 0.7]]),
+      sRule("Filters", "Operating companies only, no funds or ETFs"),
+      sRule("Filters", "Read the lean against the market's put/call ratio; note when it runs against the tape"),
+      sRule("Filters", "A known catalyst (earnings, guidance, M&A) explains the volume"),
+      sRule("Target", "Sell into the spike; don't hold for the close", [["hold_days", "max hold (sessions)", 5]]),
+    ],
+  },
+  "roaring-kitty": {
+    name: "Roaring Kitty",
+    thesis:
+      "Heavily shorted names with days of cover can squeeze. The screen finds volatility, not direction, so a squeeze is a spike to sell into.",
+    rules: [
+      sRule("Setup", "Primed: days to cover and short float both high", [
+        ["dtc", "days to cover at least", 5],
+        ["short_float", "short float at least (%)", 24],
+      ]),
+      sRule("Filters", "No ETFs or crypto tickers"),
+      sRule("Filters", "Short-interest data is 2–4 weeks old; confirm price is still acting on it"),
+      sRule("Target", "Sell into the spike; the median name troughs about −7% inside 5 sessions", [
+        ["hold_days", "max hold (sessions)", 5],
+      ]),
+    ],
+  },
+  "merger-arb": {
+    name: "Merger Arb",
+    thesis:
+      "When the market values the target far above the price its deal was struck at, the gap tends to close toward the deal terms.",
+    rules: [
+      sRule("Setup", "Announced deal with known terms (cash per share and/or stub %)"),
+      sRule("Setup", "Implied value runs well above the transaction value", [["ratio", "implied ÷ deal value at least", 3]]),
+      sRule("Filters", "Terms read from the filing or release, with the source saved"),
+      sRule("Stop", "Exit if the deal is terminated or the terms change"),
+      sRule("Timing", "Hold toward the expected close date"),
+    ],
+  },
+  lab: {
+    name: "Lab",
+    thesis:
+      "What Claude's strategy desk may do on my behalf. It can change any trading rule; it can't change how a result is judged or how much it risks.",
+    rules: [
+      sRule("Setup", "Start from my strategies as the defaults to beat, not as fixed rules"),
+      sRule("Filters", "Edge is measured against a matched random control, never against zero"),
+      sRule("Filters", "Every variant tried is counted; the bar to pass rises with the count"),
+      sRule("Filters", "The holdout period stays sealed: one look per strategy family"),
+      sRule("Filters", "A pass needs the direction test on stock bars and positive edge on real option prices"),
+      sRule("Instrument", "Buy-to-open single options only; paper until I set a strategy live"),
+    ],
+  },
+};
+const STRATEGY_NAME = Object.fromEntries(Object.entries(STRATEGY_SEEDS).map(([slug, s]) => [slug, s.name]));
+
+const sInput = {
+  background: B.sunken,
+  border: `1px solid ${B.edgeSoft}`,
+  borderRadius: 8,
+  color: B.body,
+  fontFamily: B.sans,
+  fontSize: 13.5,
+  padding: "7px 10px",
+  outline: "none",
+  minWidth: 0,
+};
+
+function StrategySwitch({ on, onClick }) {
+  return (
+    <button
+      onClick={onClick}
+      title={on ? "On: part of the strategy" : "Off: kept, but not applied"}
+      aria-pressed={on}
+      style={{
+        width: 30,
+        height: 17,
+        borderRadius: 9,
+        border: `1px solid ${on ? B.amber : B.edge}`,
+        background: on ? "oklch(0.75 0.15 55 / 0.22)" : "transparent",
+        position: "relative",
+        cursor: "pointer",
+        flexShrink: 0,
+        padding: 0,
+      }}
+    >
+      <span
+        style={{
+          position: "absolute",
+          top: 2,
+          left: on ? 15 : 2,
+          width: 11,
+          height: 11,
+          borderRadius: "50%",
+          background: on ? B.amberBright : B.ghost,
+          transition: "left 120ms ease",
+        }}
+      />
+    </button>
+  );
+}
+
+function StrategyRule({ rule, onChange, onDelete }) {
+  const set = (patch) => onChange({ ...rule, ...patch });
+  const setParam = (i, patch) => set({ params: rule.params.map((p, j) => (j === i ? { ...p, ...patch } : p)) });
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: 6,
+        padding: "10px 0",
+        borderTop: `1px solid ${B.edgeSoft}`,
+        opacity: rule.on ? 1 : 0.55,
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <StrategySwitch on={rule.on} onClick={() => set({ on: !rule.on })} />
+        <input
+          value={rule.text}
+          onChange={(e) => set({ text: e.target.value })}
+          placeholder="Describe the rule"
+          style={{ ...sInput, flex: 1, background: "transparent", border: "1px solid transparent" }}
+          onFocus={(e) => (e.target.style.borderColor = B.edge)}
+          onBlur={(e) => (e.target.style.borderColor = "transparent")}
+        />
+        <button
+          onClick={() => set({ params: [...rule.params, { key: stratId(), label: "", value: "" }] })}
+          title="Add a parameter you can tune"
+          style={{ ...wbBtn, padding: "2px 8px" }}
+        >
+          + PARAM
+        </button>
+        <button onClick={onDelete} title="Delete this rule" style={{ ...wbBtn, padding: "2px 8px", color: B.ghost }}>
+          ×
+        </button>
+      </div>
+      {rule.params.length > 0 && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, paddingLeft: 40 }}>
+          {rule.params.map((p, i) => (
+            <div
+              key={p.key}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                border: `1px solid ${B.edge}`,
+                borderRadius: 8,
+                padding: "2px 4px 2px 8px",
+                background: B.sunken,
+              }}
+            >
+              <input
+                value={p.label}
+                onChange={(e) => setParam(i, { label: e.target.value })}
+                placeholder="name"
+                style={{
+                  ...eyebrow(B.dim, 10),
+                  background: "transparent",
+                  border: "none",
+                  outline: "none",
+                  padding: 0,
+                  // mono + letter-spacing: size the box to the text, or it truncates
+                  width: `calc(${Math.max(4, p.label.length)}ch + ${Math.max(4, p.label.length) * 0.08}em)`,
+                }}
+              />
+              <input
+                value={p.value}
+                onChange={(e) => setParam(i, { value: e.target.value })}
+                placeholder="—"
+                style={{
+                  width: `calc(${Math.max(3, p.value.length)}ch + 14px)`,
+                  fontFamily: B.mono,
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  color: B.amberBright,
+                  background: B.surface,
+                  border: `1px solid ${B.edgeSoft}`,
+                  borderRadius: 6,
+                  padding: "3px 6px",
+                  outline: "none",
+                  textAlign: "right",
+                  fontVariantNumeric: "tabular-nums",
+                }}
+              />
+              <button
+                onClick={() => set({ params: rule.params.filter((_, j) => j !== i) })}
+                title="Remove this parameter"
+                style={{ background: "transparent", border: "none", color: B.ghost, cursor: "pointer", padding: "0 4px" }}
+              >
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StrategyTab({ slug }) {
+  const seed = STRATEGY_SEEDS[slug];
+  const [saved, setSaved] = useState(null); // the stored row, or null when none yet
+  const [draft, setDraft] = useState(null);
+  const [state, setState] = useState("loading"); // loading | ready | saving | error
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    let live = true;
+    setState("loading");
+    setDraft(null);
+    (async () => {
+      const { data, error } = await supabase.from("strategies").select("*").eq("slug", slug).maybeSingle();
+      if (!live) return;
+      if (error) {
+        setError(error.message);
+        setState("error");
+        return;
+      }
+      const row = data ? { name: data.name, thesis: data.thesis || "", rules: data.rules || [] } : null;
+      setSaved(row);
+      setDraft(row || { name: seed.name, thesis: seed.thesis, rules: seed.rules });
+      setState("ready");
+    })();
+    return () => {
+      live = false;
+    };
+  }, [slug]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const dirty = draft && JSON.stringify(draft) !== JSON.stringify(saved);
+
+  async function save() {
+    setState("saving");
+    setError(null);
+    const { data: auth } = await supabase.auth.getSession();
+    const { data, error } = await supabase
+      .from("strategies")
+      .upsert(
+        {
+          user_id: auth?.session?.user?.id,
+          slug,
+          name: draft.name.trim() || seed.name,
+          thesis: draft.thesis,
+          rules: draft.rules,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "user_id,slug" }
+      )
+      .select()
+      .single();
+    if (error) {
+      setError(error.message);
+      setState("ready");
+      return;
+    }
+    const row = { name: data.name, thesis: data.thesis || "", rules: data.rules || [] };
+    setSaved(row);
+    setDraft(row);
+    setState("ready");
+  }
+
+  if (state === "loading" || !draft) {
+    return <div style={{ fontFamily: B.mono, fontSize: 12, color: B.faint, padding: 20 }}>Loading…</div>;
+  }
+  if (state === "error") {
+    return (
+      <div style={{ fontFamily: B.mono, fontSize: 12, color: B.red, padding: 20 }}>
+        Couldn't load the strategy: {error}
+      </div>
+    );
+  }
+
+  const rules = draft.rules;
+  const setRules = (next) => setDraft({ ...draft, rules: next });
+  const sections = [...STRATEGY_SECTIONS, ...new Set(rules.map((r) => r.section).filter((s) => !STRATEGY_SECTIONS.includes(s)))];
+  const onCount = rules.filter((r) => r.on).length;
+  const tunable = rules.filter((r) => r.on && r.params.length).length;
+
+  return (
+    <div style={{ fontFamily: B.sans, color: B.ink, maxWidth: 980, display: "flex", flexDirection: "column", gap: 16 }}>
+      <div
+        style={{
+          background: B.surface,
+          border: `1px solid ${B.edge}`,
+          borderRadius: 14,
+          padding: "18px 20px",
+          display: "flex",
+          flexDirection: "column",
+          gap: 10,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <span style={eyebrow(B.faint, 10.5)}>STRATEGY</span>
+          <span style={{ ...eyebrow(B.ghost, 10), flex: 1 }}>
+            {rules.length} RULES · {onCount} ON · {tunable} TUNABLE
+          </span>
+          {error && <span style={{ fontFamily: B.mono, fontSize: 11, color: B.red }}>{error}</span>}
+          {!saved && (
+            <span style={eyebrow(B.amberDim, 10)} title="A starting draft. The journal and the AI routines see it once you save.">
+              DRAFT · NOT SAVED
+            </span>
+          )}
+          {saved && state !== "saving" && (
+            <span style={eyebrow(dirty ? B.amberDim : B.ghost, 10)}>{dirty ? "UNSAVED CHANGES" : "SAVED"}</span>
+          )}
+          <button
+            onClick={save}
+            disabled={(!dirty && saved) || state === "saving"}
+            style={{
+              ...wbBtn,
+              color: dirty || !saved ? B.amberBright : B.ghost,
+              borderColor: dirty || !saved ? B.amber : B.edge,
+              cursor: (!dirty && saved) || state === "saving" ? "default" : "pointer",
+            }}
+          >
+            {state === "saving" ? "SAVING…" : "SAVE"}
+          </button>
+        </div>
+        <input
+          value={draft.name}
+          onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+          style={{ ...sInput, fontSize: 24, fontWeight: 700, color: B.ink, background: "transparent", border: "none", padding: 0 }}
+        />
+        <textarea
+          value={draft.thesis}
+          onChange={(e) => setDraft({ ...draft, thesis: e.target.value })}
+          placeholder="The idea in a sentence or two: what edge this trades, and why it should work"
+          rows={2}
+          style={{ ...sInput, resize: "vertical", lineHeight: 1.5, color: B.muted }}
+        />
+      </div>
+
+      {sections.map((section) => {
+        const list = rules.filter((r) => r.section === section);
+        // empty sections collapse into the "+ section" row below
+        if (!list.length) return null;
+        return (
+          <div
+            key={section}
+            style={{ background: B.surface, border: `1px solid ${B.edge}`, borderRadius: 14, padding: "12px 20px 10px" }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 10, paddingBottom: 8 }}>
+              <span style={{ ...eyebrow(B.dim, 11), flex: 1 }}>{section.toUpperCase()}</span>
+              <button
+                onClick={() => setRules([...rules, sRule(section, "")])}
+                style={{ ...wbBtn, padding: "2px 9px" }}
+              >
+                + RULE
+              </button>
+            </div>
+            {list.map((r) => (
+              <StrategyRule
+                key={r.id}
+                rule={r}
+                onChange={(next) => setRules(rules.map((x) => (x.id === r.id ? next : x)))}
+                onDelete={() => setRules(rules.filter((x) => x.id !== r.id))}
+              />
+            ))}
+          </div>
+        );
+      })}
+      {sections.some((sec) => !rules.some((r) => r.section === sec)) && (
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <span style={eyebrow(B.ghost, 10)}>ADD A SECTION</span>
+          {sections
+            .filter((sec) => !rules.some((r) => r.section === sec))
+            .map((sec) => (
+              <button key={sec} onClick={() => setRules([...rules, sRule(sec, "")])} style={wbBtn}>
+                + {sec.toUpperCase()}
+              </button>
+            ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // The sidebar, around the trading day: Morning Brief, Dashboard, Watchlist,
 // Chart, then Recap. In Watchlist each ticker's thesis opens inline. Review
 // isn't listed: it's reached from Watchlist's Review card and Chart's REVIEW ›
@@ -12414,6 +13716,8 @@ const NAV = [
   { label: "Watchlist" },
   { label: "Chart" },
   { label: "Recap", children: ["Journal"] },
+  // the trader's written strategies, one page each (STRATEGY_PAGES)
+  { label: "Strategies", children: Object.keys(STRATEGY_PAGES) },
   // Everything behind the SPY entry model: the synthesized rules + preview, the
   // labeled examples they are fit on, and the pipeline's feature analysis.
   {
@@ -12767,7 +14071,7 @@ export default function Smaug() {
                             minWidth: 0,
                           }}
                         >
-                          {child.toUpperCase()}
+                          {(NAV_SHORT[child] || child).toUpperCase()}
                         </button>
                         </div>
                       );
@@ -12783,9 +14087,9 @@ export default function Smaug() {
         {tab === "Dashboard" && (
 <DashboardTab />
         )}
-        {tab === "Review" && <ReviewTab />}
+        {tab === "Review" && <ChartTab review />}
         {tab === "Watchlist" && <MarketTab />}
-        {tab === "Chart" && <WatchlistSlides />}
+        {tab === "Chart" && <ChartTab />}
         {tab === "Journal" && <JournalTab />}
         {tab === "Indicator" && <ModelTab />}
         {tab === "Training Data" && <TrainingDataTab />}
@@ -12818,6 +14122,7 @@ export default function Smaug() {
         {tab === "Scanner History" && <EreborHistoryTab />}
         {tab === "Lab" && <LabTab />}
         {tab === "Resources" && <ResourcesTab />}
+        {STRATEGY_PAGES[tab] && <StrategyTab key={tab} slug={STRATEGY_PAGES[tab]} />}
           </div>
         </div>
     </div>

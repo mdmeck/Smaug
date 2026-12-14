@@ -1,5 +1,6 @@
 // 2-candle patterns — static fragment, fetched verbatim by the daily routine.
-// Only ever labeled on the current/forming candle (barstate.islast).
+// Labeled on the last 3 closed candles only (never the forming one, whose
+// pattern flickers tick to tick), redrawn on the newest bar.
 c2_bodyHi = math.max(open, close)
 c2_bodyLo = math.min(open, close)
 c2_bodyHi1 = math.max(open[1], close[1])
@@ -33,8 +34,13 @@ else if c2_isBearHarami
     c2_isBearish := true
 
 c2_atr = ta.atr(14)
-var label c2_lbl = na
+var c2_lbls = array.new_label()
 if barstate.islast
-    label.delete(c2_lbl)
-    if c2_code != ""
-        c2_lbl := label.new(bar_index, c2_isBearish ? high + c2_atr * 2 : low - c2_atr * 2, text=c2_code, style=c2_isBearish ? label.style_label_down : label.style_label_up, color=color.gray, textcolor=color.white, size=size.tiny, tooltip=c2_tip)
+    for c2_l in c2_lbls
+        label.delete(c2_l)
+    array.clear(c2_lbls)
+    // a forming candle is skipped; once the session is over the last bar counts
+    c2_from = barstate.isconfirmed ? 0 : 1
+    for c2_k = c2_from to c2_from + 2
+        if c2_code[c2_k] != ""
+            array.push(c2_lbls, label.new(bar_index - c2_k, c2_isBearish[c2_k] ? high[c2_k] + c2_atr * 2 : low[c2_k] - c2_atr * 2, text=c2_code[c2_k], style=c2_isBearish[c2_k] ? label.style_label_down : label.style_label_up, color=c2_code[c2_k] == "DJ" ? color.gray : c2_isBearish[c2_k] ? color.new(color.red, 55) : color.new(color.green, 55), textcolor=color.white, size=size.tiny, tooltip=c2_tip[c2_k]))
