@@ -833,6 +833,13 @@ alter table watchlist_snapshots add column if not exists ai_hot_reason text;
 alter table watchlist_snapshots add column if not exists ai_bull_takeover double precision;
 alter table watchlist_snapshots add column if not exists ai_bear_takeover double precision;
 
+-- The scan's volume profiles, regular hours only: {prior_day, composite_10d},
+-- each {poc, vah, val, gaps: [{lo, hi}]} (composite also has `sessions`).
+-- Gaps are low-volume valleys price tends to run through. Also inside
+-- `context` for the routine; its own column so pages can read it without the
+-- bars. Scan-owned, like every non-ai_* column.
+alter table watchlist_snapshots add column if not exists volume_profile jsonb;
+
 -- Bars for the Thesis page's chart, which draws the plan's levels. One row per
 -- ticker, overwritten by each morning scan: intraday bars are ~100KB a ticker,
 -- and keeping them per day in watchlist_snapshots would grow by ~400MB a year
@@ -1066,3 +1073,34 @@ create table if not exists midday_runs (
 );
 
 alter table midday_runs enable row level security;
+
+-- The trader's written strategies (Strategies pages): one row per strategy,
+-- keyed by slug (scalping, whales, roaring-kitty, merger-arb, lab). `rules` is
+-- an array of {id, section, text, on, params: [{key, label, value}]}: `on` is
+-- the rule's switch (off = kept but not applied) and params are the tunable
+-- numbers, stored as strings. Edited in place, no history. The AI routines read
+-- these rows; journal_entries.strategy holds the slug a trade belongs to.
+create table if not exists strategies (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  slug text not null,
+  name text not null,
+  thesis text default '',
+  rules jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create unique index if not exists strategies_user_slug_key on strategies (user_id, slug);
+
+alter table strategies enable row level security;
+
+create policy "strategies_owner_all"
+  on strategies
+  for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+-- which of the trader's strategies a trade belongs to (strategies.slug); NULL
+-- on rows logged before Dec 2026 or left untagged
+alter table journal_entries add column if not exists strategy text;

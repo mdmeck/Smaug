@@ -160,6 +160,38 @@ it's open (`NAV_PARENT`). There are no daily check-off rings: Morning Brief's
 and Review's went first, then Journal's (and its NO TRADES TODAY button) in
 Dec 2026.
 
+**Strategies.** A sidebar group with one page per strategy of the trader's
+(Scalping, Whales, Roaring Kitty, Merger Arb, Lab), all drawn by `StrategyTab`
+in `B`. Leaf names end in " Strategy" so they don't collide with the scanner
+pages of the same name; the sidebar shows the short name (`NAV_SHORT`). A page
+is a header card (name, thesis, rule counts, SAVE) and one card per section
+that has rules; empty sections collapse into an ADD A SECTION row of pills.
+Each rule is a switch, an inline-editable line and optional parameter chips
+(dim label, amber mono value). An off rule drops to 55% opacity rather than
+hiding: it's still part of the record. Unsaved seeds say DRAFT · NOT SAVED.
+
+**Volume-profile levels.** The scan's fixed profile levels (prior-day
+dPOC/dVAH/dVAL, 10-session cPOC/cVAH/cVAL) are drawn on every chart as thin
+dotted lines in a quiet blue (`TH_CHART.pvLine`), labeled at the left edge.
+Labels near the top start at x=330 to clear the OHLC/VRVP readout. The
+composite's low-volume gaps are faint blue bands labeled THIN lo–hi. Blue keeps
+them apart from the plan's and AI's red/green and the AI's purple tag. A plan or
+AI level within 0.1% of one gets the tag in small blue mono (`VpTag`, `VP_TEXT`)
+under its distance on the Watchlist panel and Review; THIN when it sits inside a
+gap. The Chart page's plan strip has no room for tags; its chart shows the lines.
+
+**Replay.** Every `SmaugChart` toolbar has ⏪ Replay. On, it becomes ⏮ ◀ ▶/⏸
+▶| 1× 3× 10×, the cutoff time (ET) and ✕ Exit, TradingView's order. Bars,
+volume, indicators, the VRVP and markers stop at the cutoff; the morning's
+levels and profile lines stay, since they were known at the open. Keys: , and .
+step, space plays. Leaving the ticker or day ends it.
+
+**Marker indicators.** Break & retest: an arrow at the entry bar in the
+side's color when the setup passed every filter, gray when it failed one (✓/✗
+and the level as text), then a dot at the exit with its R. Smaug model: L/S/X
+in the Pine indicator's convention (L green below, S red above, X orange in
+the bar), never restyled.
+
 **One way to open a ticker.** The Watchlist is a single compact table: clicking
 a row opens that ticker's panel (the full level ladder and its chart) under
 the row. Don't add view toggles or chart buttons that duplicate it; a

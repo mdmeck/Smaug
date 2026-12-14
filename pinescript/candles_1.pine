@@ -1,5 +1,6 @@
 // 1-candle patterns — static fragment, fetched verbatim by the daily routine.
-// Only ever labeled on the current/forming candle (barstate.islast).
+// Labeled on the last 3 closed candles only (never the forming one, whose
+// pattern flickers tick to tick), redrawn on the newest bar.
 c1_body = math.abs(close - open)
 c1_range = high - low
 c1_upWick = high - math.max(close, open)
@@ -33,8 +34,13 @@ else if c1_isDoji
     c1_tip := "Doji — open ≈ close, indecision"
 
 c1_atr = ta.atr(14)
-var label c1_lbl = na
+var c1_lbls = array.new_label()
 if barstate.islast
-    label.delete(c1_lbl)
-    if c1_code != ""
-        c1_lbl := label.new(bar_index, c1_isBearish ? high + c1_atr : low - c1_atr, text=c1_code, style=c1_isBearish ? label.style_label_down : label.style_label_up, color=color.gray, textcolor=color.white, size=size.tiny, tooltip=c1_tip)
+    for c1_l in c1_lbls
+        label.delete(c1_l)
+    array.clear(c1_lbls)
+    // a forming candle is skipped; once the session is over the last bar counts
+    c1_from = barstate.isconfirmed ? 0 : 1
+    for c1_k = c1_from to c1_from + 2
+        if c1_code[c1_k] != ""
+            array.push(c1_lbls, label.new(bar_index - c1_k, c1_isBearish[c1_k] ? high[c1_k] + c1_atr : low[c1_k] - c1_atr, text=c1_code[c1_k], style=c1_isBearish[c1_k] ? label.style_label_down : label.style_label_up, color=c1_code[c1_k] == "DJ" ? color.gray : c1_isBearish[c1_k] ? color.new(color.red, 55) : color.new(color.green, 55), textcolor=color.white, size=size.tiny, tooltip=c1_tip[c1_k]))
