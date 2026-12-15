@@ -90,7 +90,7 @@ Both must hold at entry, measured from the 09:30 open to the confirmation bar's 
 - The trade must agree with the LTF trend, and the HTF trend must not be against it (up or range for longs, down or range for shorts). [Default reading of "ideally don't go against the trend"]
 
 ### Time window [Course]
-- Entries 09:35–11:30 ET. Everything flat by 15:45. [Course: "Tony only trades 9:30-11:30 AM ET"; Scarface's videos say 9:30–11:00; Mike didn't state one]
+- Entries 09:35–13:00 ET. Everything flat by 15:45. [Mike, decided 2026-12-14, after the 12-14 SPY short at 11:43 fell outside the old 11:30 cut-off. Course: "Tony only trades 9:30-11:30 AM ET"; Scarface's videos say 9:30–11:00]
 
 ### Stop [Scarface; Mike's 2.5:1 implies one]
 - **Stop:** the lower of the retest bar's low and L − buffer (long). Exit on a 1-minute close below it. [Scarface: close below the entry candle; Course: "a break of a key level or a break of the trend or market structure (candle close)"]
@@ -127,7 +127,7 @@ Questions 1–4 and 13 were the trader's calls. For 5–13 he asked the Lab to f
 | 9 | "Ideally" (filters) | Every filter is a hard rule | Confluence score: pass at least k of the filters | Default; hard rules make each filter's value measurable |
 | 10 | Partial and break-even | Half off at 2.5R, then stop to entry | One third off; no partial; no break-even move | Mike (2.5:1), Course ("move stop loss as you scale") |
 | 11 | Trailer | Exit the rest on a 5-minute 9/21 cross against the trade | Exit on a close beyond the last 5-minute swing; target the next key level or HOD | Mike (5-minute EMA cross) |
-| 12 | Time window | Entries 09:35–11:30 ET, flat by 15:45 | 09:35–11:00; 09:35–15:00 | Course (Tony, 9:30–11:30) |
+| 12 | Time window | Entries 09:35–13:00 ET, flat by 15:45 | 09:35–11:30; 09:35–11:00; 09:35–15:00 | Mike, 2026-12-14 (Course: Tony, 9:30–11:30) |
 | 13 | Instrument | ATM 0DTE options (nearest expiry when none is listed that day); shares only as a direction diagnostic | 1–2 DTE; 1 strike OTM | Mike, 2026-11-15 ("cheapest given our budget") |
 
 The rule that matters most to test is #7 and #8 together, the QQQ filter the trader calls "the edge". The first comparison is the full default against the **same signals with each filter switched off**, one at a time, so each filter's contribution is measured on its own.
