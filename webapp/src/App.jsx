@@ -12079,7 +12079,7 @@ function useChartMarkers(ticker, focusDate, inds, rows) {
     if (wantModel && modelMissing.length)
       notes.push(`Smaug model: no feature bars for ${modelMissing.map(md).join(", ")} yet (the evening pipeline adds each session)`);
     if (wantBrt && setupsLoaded && !setups.length)
-      notes.push(`Break & retest: no setups found${focusDate ? ` on ${md(focusDate)}` : ""} (the 2pm script covers 09:35–11:30)`);
+      notes.push(`Break & retest: no setups found${focusDate ? ` on ${md(focusDate)}` : ""} (the 2pm script covers 09:35–13:00)`);
     return { markers: out, notes, patterns };
   }, [wantBrt, wantModel, setups, setupsLoaded, signals, modelMissing, patterns, inds, ticker, focusDate]);
 }

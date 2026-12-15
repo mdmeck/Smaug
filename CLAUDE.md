@@ -125,7 +125,7 @@ Pre-market sheet for a fixed ticker list (`WATCHLIST` in `watchlist_scan.py`), s
 - **The script decides, the routine only reads.** Setups, outcomes and the journal match are computed in Python; the routine writes nothing. Keep it that way so the review costs a few rows of tokens and is reproducible.
 - **Its own tables, never `bars`.** `bars` is keyed on `ts` alone and the pipeline reads every row as SPY, so QQQ or a watchlist name there would corrupt its features. `intraday_bars` is keyed `(ticker, ts)` and kept 10 days. The webapp's Review reads it for its 1m chart, so that table must stay public-read, and its retention is how far back Review has 1m bars. Its bars stop at the 14:00 run (~13:50 ET); the afternoon isn't pulled.
 - **`midday_runs` is written last** and is what the routine waits for. It holds the day's journal P/L, so it has RLS on with no policy (not public), unlike the other two.
-- Alpaca SIP, split-adjusted only. The free plan withholds the latest 15 minutes, so a 14:00 run sees bars through ~13:44: every entry (09:35–11:30) is covered, later outcomes show as `open`.
+- Alpaca SIP, split-adjusted only. The free plan withholds the latest 15 minutes, so a 14:00 run sees bars through ~13:44: every entry (09:35–13:00, the trader's window since 2026-12-14) is covered, but trades still running at ~13:44 show as `open`.
 - Shorts run through the long code on mirrored prices (`flip()`), so a rule is written once. `--selftest` checks that a day and its mirror give the same setup; run it after any change.
 - It is a second implementation of the spec's defaults, outside `lab/strategies/`, because the Lab build is on hold. When the Lab build starts, move the detector there and have this script call it.
 

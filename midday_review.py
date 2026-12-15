@@ -21,8 +21,8 @@ Writes three tables (see `webapp/supabase/schema.sql`):
 
 Data: Alpaca SIP, split-adjusted only (never dividend-adjusted, the repo rule).
 The free plan withholds the latest 15 minutes of SIP history, so a 14:00 run
-sees bars through about 13:44. That covers every entry (09:35-11:30); outcomes
-of trades still open by then are marked to the last bar and labelled "open".
+sees bars through about 13:44. That covers every entry (09:35-13:00); outcomes
+of trades still open by then (most afternoon entries) are marked to the last bar and labelled "open".
 
 Not the Lab. The Lab's rule is one implementation per strategy in
 `lab/strategies/`, and the Lab build is on hold. When it starts, this detector
@@ -76,12 +76,16 @@ TIMEOUT = 30
 BUFFER_ATR = 0.1              # break buffer, x ATR(14, 1m)
 RETEST_ATR = 0.1              # retest tolerance, x ATR(14, 1m)
 RETEST_BARS = 20              # retest must come within this many bars of the break
-MERGE_DAILY_ATR = 0.25        # levels this close (x daily ATR) are one zone
+# Levels this close (x ATR(14, 1m) at the prior session's close) are one zone.
+# Was 0.25 x daily ATR until 2026-12-14: after volatile weeks that reached
+# $3.37 on SPY and averaged PML 706.08 with both OR5 edges into a 707.31 zone
+# no one was watching, which hid that day's A+ short at the PML.
+MERGE_ATR1 = 0.1
 PIVOT = 3                     # swing pivots, left = right = 3
 EMA_FAST, EMA_SLOW = 9, 21
 DAILY_TREND_SESSIONS = 15
 BOS_WINDOW = pd.Timedelta(minutes=60)
-ENTRY_START, ENTRY_END = time(9, 35), time(11, 30)
+ENTRY_START, ENTRY_END = time(9, 35), time(13, 0)   # trader, 2026-12-14 (was 11:30)
 FLAT_BY = time(15, 45)
 MIN_R_ATR1, MAX_R_ATR5 = 0.5, 2.0
 TARGET_R, PARTIAL = 2.5, 0.5
@@ -545,12 +549,12 @@ def scan(m1_by_sym, daily_by_sym, sessions, data_end, day_flags):
             if len(v["rth"]) < 6:
                 errors[sym] = "too few bars today"
                 continue
-            d = v["d1"]
-            if len(d) >= 15:
-                da = atr_series(d["high"].to_numpy(float), d["low"].to_numpy(float), d["close"].to_numpy(float))[-1]
+            p1 = v["prev_rth"][-1] if v["prior"] else None
+            if p1 is not None and len(p1) >= 15:
+                a1 = atr_series(p1["high"].to_numpy(float), p1["low"].to_numpy(float), p1["close"].to_numpy(float))[-1]
             else:
-                da = 0.0
-            levels = merge(named_levels(v), MERGE_DAILY_ATR * da)
+                a1 = 0.0
+            levels = merge(named_levels(v), MERGE_ATR1 * a1)
             v["sides"] = {1: side_view(v, 1), -1: side_view(v, -1)}
             for sgn in (1, -1):
                 lv = [{**x, "price": sgn * x["price"]} for x in levels]
