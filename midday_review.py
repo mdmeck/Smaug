@@ -76,7 +76,11 @@ TIMEOUT = 30
 BUFFER_ATR = 0.1              # break buffer, x ATR(14, 1m)
 RETEST_ATR = 0.1              # retest tolerance, x ATR(14, 1m)
 RETEST_BARS = 20              # retest must come within this many bars of the break
-MERGE_DAILY_ATR = 0.25        # levels this close (x daily ATR) are one zone
+# Levels this close (x ATR(14, 1m) at the prior session's close) are one zone.
+# Was 0.25 x daily ATR until 2026-12-14: after volatile weeks that reached
+# $3.37 on SPY and averaged PML 706.08 with both OR5 edges into a 707.31 zone
+# no one was watching, which hid that day's A+ short at the PML.
+MERGE_ATR1 = 0.1
 PIVOT = 3                     # swing pivots, left = right = 3
 EMA_FAST, EMA_SLOW = 9, 21
 DAILY_TREND_SESSIONS = 15
@@ -545,12 +549,12 @@ def scan(m1_by_sym, daily_by_sym, sessions, data_end, day_flags):
             if len(v["rth"]) < 6:
                 errors[sym] = "too few bars today"
                 continue
-            d = v["d1"]
-            if len(d) >= 15:
-                da = atr_series(d["high"].to_numpy(float), d["low"].to_numpy(float), d["close"].to_numpy(float))[-1]
+            p1 = v["prev_rth"][-1] if v["prior"] else None
+            if p1 is not None and len(p1) >= 15:
+                a1 = atr_series(p1["high"].to_numpy(float), p1["low"].to_numpy(float), p1["close"].to_numpy(float))[-1]
             else:
-                da = 0.0
-            levels = merge(named_levels(v), MERGE_DAILY_ATR * da)
+                a1 = 0.0
+            levels = merge(named_levels(v), MERGE_ATR1 * a1)
             v["sides"] = {1: side_view(v, 1), -1: side_view(v, -1)}
             for sgn in (1, -1):
                 lv = [{**x, "price": sgn * x["price"]} for x in levels]

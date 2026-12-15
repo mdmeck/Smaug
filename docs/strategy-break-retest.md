@@ -68,7 +68,7 @@ A level is a price. The candidates, all knowable before or at the moment they're
 - **1-hour, clear ones only:** a 1-hour swing high or low from the last 10 sessions counts only if price turned at it at least twice. [Mike: "key levels if there are ones here"; the two-touch test is Default]
 - **Multi-touch:** a level counts double if price turned at it at least twice. [Course: "key levels with multiple touches"; the scoring is Default]
 - **Session:** premarket high and low (04:00–09:30); first 5-minute candle high and low (09:30–09:35), usable from 09:35.
-- Levels within 0.25 × ATR(14, daily) of each other merge into one zone (their average). [Default]
+- Levels within 0.1 × ATR(14, 1-minute), taken at the prior session's close, of each other merge into one zone (their average). Merging only stops near-identical levels from making duplicate setups; it must never move a level. [Mike, decided 2026-12-14. The old default, 0.25 × ATR(14, daily), reached $3.37 on SPY that day and averaged the premarket low 706.08 with both first-5-minute edges into a 707.31 zone, hiding the 11:43 short at the premarket low. Kept as a variant to compare.]
 - **Intraday:** high and low of day so far, once price has broken outside them. [Course: "Looking for a trade after breaking outside these pivot points. Otherwise we're trading chop."]
 
 ### Break and retest [Mike 7, 9; mechanics per Scarface]
@@ -120,6 +120,7 @@ Questions 1–4 and 13 were the trader's calls. For 5–13 he asked the Lab to f
 | 2 | Trend definition | Structure and 9/21 EMAs both agree | Structure only; EMAs only | Mike, 2026-11-15 |
 | 3 | 5-minute EMAs at entry | Must agree | No 5-minute check | Mike, 2026-11-15 |
 | 4 | Key levels | Named levels | + swing levels (weekly, daily, clear 1H) | Mike, 2026-11-15 |
+| 4b | Level merging | Within 0.1 × ATR(14, 1-minute), prior close | 0.25 × ATR(14, daily) (the pre-2026-12-14 default); no merging | Mike, 2026-12-14 |
 | 5 | Break buffer, retest tolerance | 0.1 × ATR(14, 1-minute) each | 0.05 and 0.2 × ATR; 5 bp of price | Default; ATR scales across names |
 | 6 | Strong retest candle | Hammer: close in top third, lower wick ≥ body | Plain close back beyond the level | Course ("hammer candle") |
 | 7 | QQQ confirms | QQQ on the trade's side of its session VWAP | + QQQ 5-minute 9/21 agrees; QQQ's own daily/1H trend agrees | Course (retest "as QQQ also broke VWAP") |
