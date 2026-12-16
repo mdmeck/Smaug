@@ -131,7 +131,8 @@ def _run_chunk(a, b):
         rows = alpaca._paged_bars("/v2/stocks/bars", {
             "symbols": ",".join(symbols), "timeframe": tf, "start": alpaca._iso(start),
             "end": alpaca._iso(end), "feed": "sip", "adjustment": "split"})
-        return {s: alpaca._to_frame(rows.get(s, [])) for s in symbols}
+        # No entry for a symbol that wasn't listed yet (PLTR before 2020-09).
+        return {s: alpaca._to_frame(rows[s]) for s in symbols if rows.get(s)}
 
     m1 = bars("1Min", sess[0]["open"].normalize(), sess[-1]["close"])
     daily = bars("1Day", a - pd.Timedelta(days=mr.DAILY_LOOKBACK_DAYS), b)
