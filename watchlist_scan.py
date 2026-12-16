@@ -27,6 +27,7 @@ import argparse
 import json
 import math
 import os
+import statistics
 import sys
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
@@ -198,6 +199,34 @@ VP_GAP_SHARE = 0.5
 VP_GAP_WINDOW = 10
 VP_GAP_MIN_BINS = 3
 VP_COMPOSITE_SESSIONS = 10
+# Fake volume prints: see despike_volume()
+VP_SPIKE_X = 8
+VP_SPIKE_BARS = 20
+VP_SPIKE_MIN_BARS = 5
+
+
+def despike_volume(rows):
+    """Yahoo sometimes drops roughly the day's running volume into a single
+    intraday bar (SPY 13:41 on 2026-12-15: 31.0M against Alpaca's 144K), and
+    the profile's POC then lands wherever that bar traded. A bar over
+    VP_SPIKE_X times the median of the VP_SPIKE_BARS regular-hours bars before
+    it takes that median instead. Scored against Alpaca-built profiles on the
+    watchlist (Dec 2026), 8x with the median beat 5/6/10/15x and beat capping.
+    Only earlier bars are used, so the webapp's copy (thDespikeVolume) stays
+    causal in replay. Pass regular-hours rows, oldest first, starting before
+    the session being profiled; the raw volumes are what later bars compare to."""
+    out, seen = [], []
+    for r in rows:
+        v = r[5]
+        if v:
+            prior = seen[-VP_SPIKE_BARS:]
+            seen.append(v)
+            if len(prior) >= VP_SPIKE_MIN_BARS:
+                med = statistics.median(prior)
+                if v > VP_SPIKE_X * med:
+                    r = [*r[:5], med]
+        out.append(r)
+    return out
 
 
 def volume_profile(rows):
@@ -285,10 +314,11 @@ def volume_levels(chart, last_session):
       strategy's 1H lookback.
     Each also lists its low-volume gaps. Returns (candidates for
     merge_levels, the profiles)."""
-    rth15 = [r for r in _rth(chart.get("15")) if datetime.fromtimestamp(r[0], NY).date() <= last_session]
+    rth5 = despike_volume(_rth(chart.get("5")))
+    rth15 = [r for r in despike_volume(_rth(chart.get("15"))) if datetime.fromtimestamp(r[0], NY).date() <= last_session]
     days = sorted({datetime.fromtimestamp(r[0], NY).date() for r in rth15})[-VP_COMPOSITE_SESSIONS:]
     profiles = {
-        "prior_day": volume_profile(_rth(chart.get("5"), last_session)),
+        "prior_day": volume_profile(_rth(rth5, last_session)),
         "composite_10d": volume_profile([r for r in rth15 if datetime.fromtimestamp(r[0], NY).date() in days]),
     }
     if profiles["composite_10d"]:
