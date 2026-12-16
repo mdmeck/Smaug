@@ -2,7 +2,7 @@
 
 Personal intraday SPY options scalping tool. Three pieces that share one Supabase project:
 
-1. **`smaug_pipeline.py`** — daily Python job (GitHub Actions, weekdays 21:30 UTC). Pulls SPY 1-min bars from yfinance → computes features → runs correlation/OLS/decile analysis → writes `bars` + `analysis_runs` in Supabase.
+1. **`smaug_pipeline.py`** — daily Python job (GitHub Actions, weekdays about 16:10 ET). The "Smaug After-Close trigger" routine pushes to `claude/afterclose-trigger`, which starts this (`smaug-daily.yml`) and the watchlist chart refresh (`watchlist-charts.yml`); neither is on Actions' `schedule`, whose crons run hours late. Pulls SPY 1-min bars from yfinance → computes features → runs correlation/OLS/decile analysis → writes `bars` + `analysis_runs` in Supabase.
 2. **`webapp/`** — React + Vite SPA deployed to GitHub Pages (`https://mdmeck.github.io/Smaug/`). Trader logs trades (Journal) and labeled examples (Training Data); views analysis (Modeling, Raw Data) and the synthesized entry model (Model).
 3. **`pinescript/`** — hand-authored Pine v5 fragments assembled into the TradingView indicator that the daily AI routine emits alongside each `entry_models` row.
 

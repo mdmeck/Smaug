@@ -5,13 +5,13 @@ name: Watchlist charts (after close)
 # workflow so a yfinance failure here can't touch the morning scan or the
 # pipeline.
 #
-# Actions' own `schedule` runs late (see lab-runner.yml), which doesn't matter
-# here: anything after the 16:00 ET close works. 21:30 UTC is 16:30 EST and
-# 17:30 EDT. A late-running cron that slips past midnight UTC would still read
-# the right ET session date.
+# Not on Actions' own `schedule`: those crons run so late they can land in the
+# next session. The "Smaug After-Close trigger" routine pushes to
+# claude/afterclose-trigger at about 16:10 ET, which starts this and
+# smaug-daily.yml.
 on:
-  schedule:
-    - cron: "30 21 * * 1-5"
+  push:
+    branches: [claude/afterclose-trigger]
   workflow_dispatch: {}   # manual "Run workflow" button
 
 concurrency:
