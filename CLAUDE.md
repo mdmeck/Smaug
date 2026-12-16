@@ -21,7 +21,7 @@ Read these before changing anything they cover; they are the contract the AI rou
 # pipeline (needs SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY in env)
 python smaug_pipeline.py              # normal daily run
 python smaug_pipeline.py --no-fetch   # re-run analysis on stored bars only
-python smaug_pipeline.py --synthetic  # smoke test, fake data, no network
+python smaug_pipeline.py --synthetic  # smoke test, fake data. NOT offline: upserts the fake bars to whatever SUPABASE_URL points at
 
 # webapp
 cd webapp
@@ -30,7 +30,7 @@ npm run dev       # vite dev server
 npm run build     # -> webapp/dist (deployed by CI, gitignored locally)
 ```
 
-Deps are installed ad hoc (`pip install yfinance pandas numpy requests`) — there is no `requirements.txt`. A local `.venv/` exists. No test suite and no linter configured; verify pipeline changes with `--synthetic` and webapp changes in `npm run dev`.
+Deps are installed ad hoc (`pip install yfinance pandas numpy requests`) — there is no `requirements.txt`. A local `.venv/` exists. No test suite and no linter configured; verify pipeline changes by running `compute_features()` on stored bars (`bars` is public-read; never run `--synthetic` with the production keys) and webapp changes in `npm run dev`.
 
 ## Supabase
 
@@ -112,7 +112,7 @@ Pre-market sheet for a fixed ticker list (`WATCHLIST` in `watchlist_scan.py`), s
 - Levels use split-adjusted, never dividend-adjusted, prices (`auto_adjust=False`), and only finished sessions, so a partial bar can't become "prior day".
 - **`watchlist_snapshots.volume_profile`** (scan-owned) holds `{prior_day, composite_10d}`, each `{poc, vah, val}`, with the composite also carrying `sessions` and low-volume `gaps: [{lo, hi}]` (valleys measured against the shelves either side, not the POC). It duplicates `context.volume_profile` so pages can read it without the bars. The composite uses 15m bars, which is why the 15m chart fetch reaches back 14 days. `research/volume_profile/` found profile levels no better than placebo as bounce/break points on SPY, so they're shown and named, never scored as stronger.
 - **Yahoo's extended-hours bars all have zero volume, and some carry garbage prints** (SPY 1h highs of 769.90 on a ~720 day). `clip_unvolumed()` sets a zero-volume bar's high/low to its body and pulls an open or close more than 3% from the 7-bar median close back to that median. It runs on chart bars and on the premarket bars PMH/PML come from, so PMH/PML are body highs/lows. Don't filter on volume instead: that would delete every pre/post-market candle.
-- **Yahoo's intraday volume has fake prints**: roughly the day's running total dumped into one bar (SPY 13:41 on 2026-12-15: 31.0M vs Alpaca's 144K), on every ticker. `despike_volume()` in the scan and `thDespikeVolume()` in `App.jsx` clean the volume that volume profiles use, and must stay in step. Stored and charted volume is untouched, and so are the pipeline's `vol_z` and VWAP features, which still see the prints.
+- **Yahoo's intraday volume has fake prints**: roughly the day's running total dumped into one bar (SPY 13:41 on 2026-12-15: 31.0M vs Alpaca's 144K), on every ticker. `despike_volume()` in the scan and `thDespikeVolume()` in `App.jsx` clean the volume that volume profiles use, and must stay in step. Stored and charted volume is untouched. The pipeline has its own `despike_volume()` for `vol_z` and VWAP, with a stricter test (the bar must also be over half the day's volume so far) because there a real surge has to survive.
 - The scan also merges volume-profile levels into the ladder (`dPOC/dVAH/dVAL` from the prior session's 5m bars, `cPOC/cVAH/cVAL` from a 20-day 60m composite) and hands the raw numbers to the routine in `context.volume_profile`. They're context, not an edge: the project's own study (`research/volume_profile/`) found them no better than placebo levels, and the routine prompt says so.
 - `watchlist.tier` is `benchmark | favorite | primary | backup` (a check constraint; widen it in the live DB too if you add one). Only the webapp reads it: the scan and the routines ignore it. The first benchmark is what the Watchlist's RS column measures against (SPY if there's none).
 - Plans store `s1` as the nearest support and `r1` as the nearest resistance, and the routine writes them that way. Screens show them mirrored as a price ladder (`S3 S2 S1 │ price │ R1 R2 R3`, see `docs/design.md`), so don't "fix" the column order back to S1–S3.
