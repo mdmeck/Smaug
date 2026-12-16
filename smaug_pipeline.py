@@ -111,6 +111,11 @@ AUTO_GOOD_TARGET = 1.50
 # while auto rows expire after AUTO_RETENTION_DAYS — see
 # prune_old_auto_examples_supabase().
 AUTO_STRATEGY = "Auto"
+
+# Yahoo's fake volume prints: see despike_volume()
+VOL_SPIKE_X = 8
+VOL_SPIKE_BARS = 20
+VOL_SPIKE_DAY_SHARE = 0.5
 # training_examples is owner-only and user_id is NOT NULL DEFAULT auth.uid(),
 # which is NULL under the service-role key — so it must be passed explicitly.
 OWNER_USER_ID = "c0b48756-5f94-4862-886a-8ecdb7099ef6"
@@ -569,6 +574,33 @@ def _retest_short(c, h, level):
     return out
 
 
+def despike_volume(v, rth_mask, day):
+    """Volume with Yahoo's fake prints replaced by the recent median.
+
+    Yahoo sometimes drops roughly the day's running volume into one minute
+    (SPY 13:41 on 2026-12-15: 31.0M against Alpaca's 144K), which drags VWAP
+    to that price and wrecks vol_z for that minute on every stored day. A fake
+    is both over VOL_SPIKE_X times the median of the VOL_SPIKE_BARS regular
+    bars before it and over VOL_SPIKE_DAY_SHARE of the session's volume so
+    far. The second test is what keeps real surges: checked against Alpaca on
+    14 tickers (Dec 2026), fakes ran 0.7-1.4x the running total and real
+    surges under about 0.25x, so it caught 349 of 350 and flattened none.
+
+    The 9:30 bar has no running total and is left alone: Yahoo reads high
+    there every day, which may be the opening auction rather than a fault.
+    Causal: only earlier bars are used. Stored volume stays raw."""
+    rv = v[rth_mask].astype(float)
+    med = rv.where(rv > 0).shift(1).rolling(VOL_SPIKE_BARS, min_periods=5).median()
+    high = rv > VOL_SPIKE_X * med
+    # running total with every suspect bar damped, so one fake can't hide the next
+    damped = rv.where(~high, med)
+    so_far = damped.groupby(day[rth_mask]).cumsum() - damped
+    fake = high & (so_far > 0) & (rv > VOL_SPIKE_DAY_SHARE * so_far)
+    out = v.astype(float).copy()
+    out.loc[fake.index[fake]] = med[fake]
+    return out
+
+
 def compute_features(df):
     """All features are stationary-ish (returns, spreads, ratios) —
     raw price/EMA levels are deliberately excluded as regressors."""
@@ -592,6 +624,10 @@ def compute_features(df):
     grp = df.groupby([df.index.date])
     out["vol_z"] = np.nan
     minute_of_day = df.index.hour * 60 + df.index.minute
+    v = despike_volume(
+        v, (minute_of_day >= 9 * 60 + 30) & (minute_of_day < 16 * 60),
+        pd.Series(df.index.date, index=df.index),
+    )
     vol_mean = v.groupby(minute_of_day).transform("mean")
     vol_std = v.groupby(minute_of_day).transform("std").replace(0, np.nan)
     out["vol_z"] = (v - vol_mean) / vol_std

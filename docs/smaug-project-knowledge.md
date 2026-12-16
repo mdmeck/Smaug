@@ -97,13 +97,13 @@ So do not fit rules to the exact minute or the exact price. Concretely:
 | `ret_5m_bps` | 5-minute return, in bps |
 | `range_bps` | (high − low) / close, in bps |
 | `body_ratio` | candle body / candle range, 0–1 |
-| `vol_z` | volume z-score vs. the same minute-of-day's historical average |
+| `vol_z` | volume z-score vs. the same minute-of-day's historical average. Yahoo's fake volume prints are cleaned first (since 2026-12-15, see below) |
 | `min_since_open` | minutes elapsed since 9:30 ET open |
 | `dist_prev_day_high_bps` / `dist_prev_day_low_bps` | distance of close from the **previous session's** RTH high/low, in bps |
 | `dist_premkt_high_bps` / `dist_premkt_low_bps` | distance of close from **today's** pre-market high/low, in bps |
 | `dist_or5_high_bps` / `dist_or5_low_bps` | distance of close from the 5-minute opening-range high/low (first 5 min of RTH), in bps |
 | `dist_or15_high_bps` / `dist_or15_low_bps` | distance of close from the 15-minute opening-range high/low, in bps |
-| `dist_vwap_bps` | distance of close from the session VWAP, in bps. Anchored at the 9:30 RTH open and reset daily; premarket volume is excluded from the anchor |
+| `dist_vwap_bps` | distance of close from the session VWAP, in bps. Anchored at the 9:30 RTH open and reset daily; premarket volume is excluded from the anchor. Uses the same cleaned volume as `vol_z` |
 | `or15_width_bps` | width of the 15-minute opening range, in bps of close. Day-type context — a break out of a 5 bps range is a different event from a break out of a 40 bps one |
 | `dist_swing_high_bps` | distance of close from the most recent **confirmed** swing high, in bps. `> 0` means structure is broken to the upside |
 | `dist_swing_low_bps` | distance of close from the most recent confirmed swing low, in bps. `< 0` means structure is broken to the downside |
@@ -125,6 +125,9 @@ A random entry wins ~25% of the time at 1:3, which is the driftless 1/(1+3) valu
 - **`confidence` stays `low`** for every rule list, and `summary` must not describe any rule as having an out-of-sample edge. A good week of Auto grades is not evidence; over ten years, weeks like that come and go on their own.
 - `retest_short >= 1` may stay as the short trigger, since it's a clean, readable setup that fires ~2.4 times a session. But present it as a chart-reading aid, not a statistical edge.
 - **The 70% hit-rate target is out of reach at 1:3** for anything built from these features. Report the rolling hit rate honestly instead of tightening thresholds to chase it. Tightening only fits noise in the examples.
+
+### Fake volume prints — cleaned in the features since 2026-12-15
+Yahoo sometimes drops roughly the day's running volume into one minute. `despike_volume()` replaces those with the recent median before `vol_z` and `dist_vwap_bps` are computed; the `volume` column in `bars` stays raw, so don't read surges from it. The features were recomputed for every stored bar, so thresholds and hit rates quoted in models before this date were measured on the skewed values. In particular `vol_z` now runs higher, because the fakes no longer inflate each minute's average: `vol_z >= 1` with `range_bps >= 7` went from 6.9 to 10.8 exits a session over 91 sessions with no change in the market.
 
 ### Volume profile — studied and rejected, not a feature
 POC, VAH/VAL, HVN/LVN, naked POCs and the Market Profile "80% rule" were tested on ~3,000 SPY sessions (2014-04 → 2026-03 plus the stored 2026 bars), graded with the auto-grader's 1:3 rule. None beat placebo levels: not as bounce or break points, not with rejection-candle or break-and-retest entries, and not as filters on the indicator's signals. Any edge bigger than ~3 points of Good rate is ruled out. The one lead, a rejection candle at the prior-day POC, failed two untouched holdouts. There are no volume-profile columns in `compute_features()`, so don't propose them in `rules` or `summary`. The scripts and full results are in `research/volume_profile/`.
