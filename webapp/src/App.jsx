@@ -10776,6 +10776,40 @@ function thMacd(closes) {
   return { macd, signal, hist };
 }
 
+// Yahoo sometimes drops roughly the day's running volume into one intraday
+// bar, which drags the POC to wherever that bar traded. A regular-hours bar
+// over 8x the median of the 20 before it takes that median instead. Mirrors
+// despike_volume() in watchlist_scan.py, which has the evidence for the
+// numbers. Earlier bars only, so replay never sees ahead. Extended hours are
+// left alone and left out of the median (their volume is tiny, and would make
+// the 9:30 bar look like a spike). Daily and weekly rows pass through.
+const TH_VP_SPIKE_X = 8;
+const TH_VP_SPIKE_X_1H = 4; // an hourly bar dilutes the print, so 8x misses it
+const TH_VP_SPIKE_BARS = 20;
+const TH_VP_SPIKE_MIN_BARS = 5;
+const TH_ET_HM = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "America/New_York",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+function thDespikeVolume(rows) {
+  const seen = [];
+  const gaps = rows.slice(1).map((r, i) => r[0] - rows[i][0]);
+  const limit = Math.min(...gaps) >= 3600 ? TH_VP_SPIKE_X_1H : TH_VP_SPIKE_X;
+  return rows.map((r) => {
+    if (typeof r[0] !== "number" || !(r[5] > 0)) return r;
+    const hm = TH_ET_HM.format(r[0] * 1000);
+    if (hm < "09:30" || hm >= "16:00") return r;
+    const prior = seen.slice(-TH_VP_SPIKE_BARS).sort((x, y) => x - y);
+    seen.push(r[5]);
+    if (prior.length < TH_VP_SPIKE_MIN_BARS) return r;
+    const m = prior.length >> 1;
+    const med = prior.length % 2 ? prior[m] : (prior[m - 1] + prior[m]) / 2;
+    return r[5] > limit * med ? [...r.slice(0, 5), med] : r;
+  });
+}
+
 // Volume profile over a run of [t,o,h,l,c,v] rows: each bar's volume is
 // spread evenly over the price bins its high-low range touches (how TV builds
 // it without tick data), split into up/down by the bar's direction. POC = the
@@ -11217,6 +11251,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
     if (indicators.includes("vp")) {
       const vp = thVolumeProfilePrimitive();
       series.attachPrimitive(vp);
+      const vpRows = thDespikeVolume(rows);
       const recompute = () => {
         const r = chart.timeScale().getVisibleLogicalRange();
         if (!r) return;
@@ -11224,7 +11259,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
         const lastIdx = cut == null ? rows.length - 1 : rows.filter((x) => replayEnd(x[0]) <= cut).length - 1;
         const from = Math.max(0, Math.floor(r.from));
         const to = Math.min(lastIdx, Math.ceil(r.to));
-        const prof = thVolumeProfile(rows.slice(from, to + 1));
+        const prof = thVolumeProfile(vpRows.slice(from, to + 1));
         vp.set(prof);
         setVpStats(prof ? { poc: prof.poc, vah: prof.vah, val: prof.val } : null);
       };
