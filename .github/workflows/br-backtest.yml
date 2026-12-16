@@ -1,0 +1,48 @@
+name: Break and retest backtest
+
+# Read-only research job: replays midday_review.py's detector over years of
+# Alpaca bars (research/break_retest/README.md). It gets no Supabase secrets,
+# so it can't write to Smaug's tables. The report lands in the run summary and,
+# with every trade, as an artifact.
+on:
+  push:
+    branches: [claude/br-backtest]
+    paths: ["research/break_retest/backtest.py", ".github/workflows/br-backtest.yml"]
+  workflow_dispatch:
+    inputs:
+      period:
+        description: "confirm is a counted look at the develop period"
+        type: choice
+        options: [discovery, confirm]
+        default: discovery
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: bash   # adds pipefail
+    env:
+      PERIOD: ${{ inputs.period || 'discovery' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pandas numpy requests
+      - run: python -m research.break_retest.backtest --selftest
+      - name: Backtest
+        env:
+          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
+          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
+        run: |
+          python -u -m research.break_retest.backtest --period "$PERIOD" --out out
+          cat "out/report_$PERIOD.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: br-backtest-${{ env.PERIOD }}
+          path: out
