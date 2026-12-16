@@ -146,6 +146,10 @@ The Lab can change any rule above. It can't change how a result is judged. These
 - **Both gates.** A pass needs the direction test on stock bars and positive edge on real option prices.
 - **Symbol-list bias.** The watchlist was picked recently, partly because those names moved. Run the same configuration on a fixed older list as a control universe.
 
+## Tested so far
+
+- **2026-12-15, rows 4b and 12 (level merging, time window), plus level confluence:** no setting beat random direction on discovery (2016-03 to 2023-12, shares), with or without every filter. Passing setups averaged about 0R before costs. No develop or holdout look was spent. See `research/break_retest/README.md`.
+
 ## How this would be tested (proposal only)
 
 See `docs/lab-two-track-proposal.md`. The short version: the break-and-retest trigger alone is already known to be close to random on SPY over a decade (see "No rule has a proven edge" in `docs/smaug-project-knowledge.md`). So the test that matters is the **same signals with the trend and QQQ filters on versus off**, on the watchlist names, against a matched random baseline.
