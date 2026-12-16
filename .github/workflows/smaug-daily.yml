@@ -1,12 +1,18 @@
 name: Smaug daily pipeline
 
+# Not on Actions' own `schedule`: those crons run hours late. On 2026-12-15 one
+# ran at 10:34 ET the next morning, so the day's bars stopped mid-session. The
+# "Smaug After-Close trigger" routine force-pushes an empty commit on top of
+# main to claude/afterclose-trigger at about 16:10 ET, which starts this and
+# watchlist-charts.yml within seconds.
 on:
-  schedule:
-    # 21:30 UTC = 5:30 PM EDT (summer) / 4:30 PM EST (winter).
-    # Cron runs in UTC and can't track US daylight saving, so this time
-    # is chosen to land after the 4:00 PM ET close year-round.
-    - cron: "30 21 * * 1-5"
+  push:
+    branches: [claude/afterclose-trigger]
   workflow_dispatch: {}   # allows manual "Run workflow" button for testing
+
+concurrency:
+  group: smaug-daily
+  cancel-in-progress: false
 
 jobs:
   run-pipeline:
