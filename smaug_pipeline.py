@@ -271,29 +271,10 @@ def prune_old_bars_supabase(days=RETENTION_DAYS):
     headers = _supabase_headers()
 
     stale_dates = set()
-    offset = 0
-    while True:
-        resp = requests.get(
-            f"{SUPABASE_URL}/rest/v1/bars",
-            headers=headers,
-            params={
-                "select": "ts",
-                "ts": f"lt.{cutoff.isoformat()}",
-                "order": "ts.asc",
-                "limit": SUPABASE_PAGE_SIZE,
-                "offset": offset,
-            },
-            timeout=30,
+    for row in _page_bars("ts", [f"lt.{cutoff.isoformat()}"]):
+        stale_dates.add(
+            pd.Timestamp(row["ts"]).tz_convert("America/New_York").date()
         )
-        _raise_for_status(resp)
-        page = resp.json()
-        for row in page:
-            stale_dates.add(
-                pd.Timestamp(row["ts"]).tz_convert("America/New_York").date()
-            )
-        if len(page) < SUPABASE_PAGE_SIZE:
-            break
-        offset += SUPABASE_PAGE_SIZE
 
     for d in sorted(stale_dates - protected):
         start = pd.Timestamp(d, tz="America/New_York")
@@ -330,28 +311,33 @@ def prune_old_auto_examples_supabase(days=AUTO_RETENTION_DAYS):
     return len(resp.json())
 
 
-def load_all_bars_supabase():
+def _page_bars(select, ts_filters=()):
+    """Every `bars` row in ts order, paged past PostgREST's 1000-row cap by
+    keyset (`ts > last seen`), not offset. An offset page makes Postgres walk
+    and discard every row before it, so pages get slower the deeper they go;
+    on 2026-12-17 the page at offset 48000 hit the statement timeout and the
+    run died before computing features. `ts` is the primary key, so each
+    keyset page is an index range scan however deep it is."""
     headers = _supabase_headers()
-    all_rows = []
-    offset = 0
+    rows, last = [], None
     while True:
+        ts = list(ts_filters) + ([f"gt.{last}"] if last else [])
+        params = {"select": select, "order": "ts.asc", "limit": SUPABASE_PAGE_SIZE}
+        if ts:
+            params["ts"] = ts
         resp = requests.get(
-            f"{SUPABASE_URL}/rest/v1/bars",
-            headers=headers,
-            params={
-                "select": "ts,open,high,low,close,volume",
-                "order": "ts.asc",
-                "limit": SUPABASE_PAGE_SIZE,
-                "offset": offset,
-            },
-            timeout=30,
+            f"{SUPABASE_URL}/rest/v1/bars", headers=headers, params=params, timeout=30
         )
         _raise_for_status(resp)
         page = resp.json()
-        all_rows.extend(page)
+        rows.extend(page)
         if len(page) < SUPABASE_PAGE_SIZE:
-            break
-        offset += SUPABASE_PAGE_SIZE
+            return rows
+        last = page[-1]["ts"]
+
+
+def load_all_bars_supabase():
+    all_rows = _page_bars("ts,open,high,low,close,volume")
 
     if not all_rows:
         return pd.DataFrame(

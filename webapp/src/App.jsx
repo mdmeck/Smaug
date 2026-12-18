@@ -12062,8 +12062,11 @@ function useChartMarkers(ticker, focusDate, inds, rows) {
           rowsOfDay.push(...(data || []));
           if (!data || data.length < 1000) break;
         }
-        // a day counts once its regular session is in (15:00Z is after the open in either DST state)
-        if (!rowsOfDay.some((r) => r.ts >= `${day}T15:00:00`)) missing.push(day);
+        // a day counts once its regular session is in (15:00Z is after the open
+        // in either DST state) with features computed: the pipeline upserts raw
+        // bars before it computes features, so a run that dies in between
+        // leaves a full day of bars the model can't read (2026-12-17)
+        if (!rowsOfDay.some((r) => r.ts >= `${day}T15:00:00` && r.features && Object.keys(r.features).length)) missing.push(day);
         out.push(...deriveSignals(rowsOfDay, model.rules));
         rowsOfDay.forEach((r) => {
           const badges = patBadges(r.features);
