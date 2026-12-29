@@ -9408,6 +9408,7 @@ function cleanPrints(rows) {
     return v[v.length >> 1];
   };
   return rows.map((b, i) => {
+    if (b[6] === LIVE_ROW) return b; // real IEX trades, and the live edge has no right-hand neighbours
     const win = rows.slice(Math.max(0, i - 5), Math.min(n, i + 6)).filter((_, k, arr) => arr[k] !== b);
     const ref = med(win.map((r) => r[4]));
     const range = med(win.map((r) => r[2] - r[3]));
@@ -10665,9 +10666,9 @@ function ThCard({ item, snap, plan, userId, today, onSaved, onDraft, onClose }) 
 }
 
 // The Thesis chart: our own candles (lightweight-charts) so the plan's levels
-// can be drawn on it, which the TradingView embed can't do. Prep-only: bars
-// come from the morning scan (watchlist_charts), and live charting stays in
-// TradingView and thinkorswim. Your levels are solid lines, the AI's dashed,
+// can be drawn on it, which the TradingView embed can't do. Bars come from the
+// morning scan (watchlist_charts); on today's chart SmaugChart adds live IEX
+// candles on top (useLiveBars). Your levels are solid lines, the AI's dashed,
 // and they redraw as you type.
 // TradingView's dark palette, so this reads like the charts the trader
 // already uses (and like the embed it replaced). Hex/rgba only: it's canvas.
@@ -11011,6 +11012,10 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
   cutRef.current = replayCut;
   const vpRecomputeRef = useRef(null);
   const seriesRef = useRef(null);
+  const volRef = useRef(null);
+  // the visible range at teardown, so a re-create for a new live bar (or an
+  // indicator toggle) keeps the trader's zoom instead of resetting it
+  const viewRef = useRef(null);
   const linesRef = useRef([]);
   const pvRef = useRef(null);
   const [legend, setLegend] = useState(null);
@@ -11126,6 +11131,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       });
       chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
       vol.setData(vols);
+      volRef.current = vol;
     }
     // overlays on the price pane: EMA 9/21 and session VWAP (intraday only)
     const closes = bars.map((b) => b.close);
@@ -11211,7 +11217,15 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
         : view?.days != null && intraday
         ? bars.findIndex((b) => b.time >= bars[n - 1].time - view.days * 86400)
         : null;
-    if (dayIdx.length) {
+    const viewId = `${ticker}|${tf}|${focusDate || ""}|${height}`;
+    const prev = viewRef.current;
+    if (prev?.id === viewId && prev.range) {
+      // same chart re-created (a live bar was added): keep the zoom, and keep
+      // following the newest bar if it was in view
+      const grow = n - prev.n;
+      const follow = prev.range.to >= prev.n - 1.5;
+      chart.timeScale().setVisibleLogicalRange(follow ? { from: prev.range.from + grow, to: prev.range.to + grow } : prev.range);
+    } else if (dayIdx.length) {
       chart.timeScale().setVisibleLogicalRange({ from: dayIdx[0] - 6, to: dayIdx[dayIdx.length - 1] + 6 });
     } else if (viewFrom != null && viewFrom > 0) {
       chart.timeScale().setVisibleLogicalRange({ from: viewFrom - 0.5, to: n + 2 });
@@ -11278,7 +11292,9 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       chart.unsubscribeCrosshairMove(onMove);
       chart.unsubscribeClick(onClick);
       if (vpRange) chart.timeScale().unsubscribeVisibleLogicalRangeChange(vpRange);
+      viewRef.current = { id: viewId, n, range: chart.timeScale().getVisibleLogicalRange() };
       seriesRef.current = null;
+      volRef.current = null;
       pvRef.current = null;
       chartRef.current = null;
       markersRef.current = null;
@@ -11290,6 +11306,23 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
     // `key` captures everything about `bars` that matters
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
+
+  // live: the forming candle changes in place (same time, same count, so
+  // `key` doesn't move); update just that bar rather than rebuilding the chart.
+  // Indicators catch up when the minute closes and a new bar re-creates it.
+  const lastBar = bars[bars.length - 1];
+  const lastVol = vols[vols.length - 1];
+  const lastSig = lastBar ? `${lastBar.open}|${lastBar.high}|${lastBar.low}|${lastBar.close}|${lastVol?.value}` : "";
+  useEffect(() => {
+    const series = seriesRef.current;
+    if (!series || !lastBar) return;
+    [[series, lastBar], [volRef.current, lastVol]].forEach(([s_, pt]) => {
+      if (!s_ || !pt) return;
+      const entry = trackedRef.current.find(([x]) => x === s_);
+      if (entry?.[1]?.length && entry[1][entry[1].length - 1].time === pt.time) entry[1] = [...entry[1].slice(0, -1), pt];
+      if (cutRef.current == null) s_.update(pt);
+    });
+  }, [lastSig]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     pvRef.current?.set(snap?.volume_profile || null);
@@ -11782,6 +11815,178 @@ function useChartPrefs() {
   return { tf, pickTf, inds, toggleInd };
 }
 
+// ---------- live bars ----------
+// Today's candles in real time from Alpaca's free IEX feed, via the live-bars
+// Edge Function (it holds the keys; see supabase/functions/live-bars). IEX is
+// a few % of market volume, so these are stand-ins: prices are right, volume
+// is a sliver. Nothing is stored; the after-close chart refresh brings the real
+// bars. Polls only while all of these hold: signed in (the function refuses
+// anyone else), the chart is on screen in a visible tab, and it's a market day
+// during premarket (every 60s) or regular hours (every 2s). Never after hours.
+const LIVE_RTH_MS = 2000;
+const LIVE_PRE_MS = 60000;
+const LIVE_ERR_MS = 15000;
+// tags a merged row as live, so cleanPrints leaves it alone
+const LIVE_ROW = "iex";
+const liveHm = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23", weekday: "short" });
+// ET minutes since midnight and weekday of an epoch-seconds time
+const liveEt = (sec) => {
+  const p = Object.fromEntries(liveHm.formatToParts(sec * 1000).map((x) => [x.type, x.value]));
+  return { mins: +p.hour * 60 + +p.minute, wd: p.weekday };
+};
+// a cheap gate before any call: weekdays 04:00–16:02 ET. The function's
+// calendar decides holidays and early closes from there.
+const liveMaybeOpen = (sec) => {
+  const { mins, wd } = liveEt(sec);
+  return !["Sat", "Sun"].includes(wd) && mins >= 240 && mins < 962;
+};
+
+function useLiveBars(ticker, enabled) {
+  const [state, setState] = useState({ rows: null, status: "off" });
+  useEffect(() => {
+    setState({ rows: null, status: "off" });
+    if (!enabled || !ticker) return;
+    const byTime = new Map(); // minute -> [t, o, h, l, c, v]
+    let since = null; // first minute without a completed bar
+    let timer = null;
+    let stopped = false;
+    let inflight = false;
+    let errors = 0;
+    const later = (ms) => {
+      clearTimeout(timer);
+      timer = setTimeout(poll, ms);
+    };
+    const publish = (status) =>
+      setState({ rows: [...byTime.values()].sort((a, b) => a[0] - b[0]), status });
+    async function poll() {
+      timer = null;
+      if (stopped || inflight) return;
+      if (document.hidden) return; // resumes on visibilitychange
+      const nowS = Date.now() / 1000;
+      if (!liveMaybeOpen(nowS)) {
+        // before 04:00 on a weekday: wait for premarket; otherwise done
+        const { mins, wd } = liveEt(nowS);
+        if (!["Sat", "Sun"].includes(wd) && mins < 240) later((240 - mins) * 60000);
+        else publish(byTime.size ? "closed" : "off");
+        return;
+      }
+      inflight = true;
+      try {
+        const q = `symbol=${encodeURIComponent(ticker)}${since ? `&since=${since}` : ""}`;
+        const { data, error } = await supabase.functions.invoke(`live-bars?${q}`, { method: "GET" });
+        if (stopped) return;
+        if (error) throw error;
+        errors = 0;
+        const s = data.session;
+        (data.bars || []).forEach((b) => {
+          byTime.set(b[0], b);
+          since = Math.max(since || 0, b[0] + 60);
+        });
+        if (data.forming) byTime.set(data.forming[0], data.forming);
+        if (!s) return publish("off"); // holiday
+        if (since == null) since = s.pre;
+        const now = data.now;
+        if (now < s.pre) return later((s.pre - now) * 1000), publish("off");
+        if (now < s.open) return later(LIVE_PRE_MS), publish("pre");
+        // one last poll just after the close picks up the final minute
+        if (now < s.close + 90) return later(now < s.close ? LIVE_RTH_MS : (s.close + 90 - now) * 1000), publish("live");
+        publish("closed");
+      } catch (e) {
+        if (stopped) return;
+        errors += 1;
+        console.warn("live-bars:", e?.message || e);
+        // a 401 means no session or the wrong user: don't keep knocking
+        if (e?.context?.status === 401) return publish("off");
+        later(LIVE_ERR_MS * Math.min(errors, 4));
+        publish("error");
+      } finally {
+        inflight = false;
+      }
+    }
+    const onVis = () => {
+      if (!document.hidden && !stopped && !timer) poll();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    poll();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [ticker, enabled]);
+  return state;
+}
+
+// Live 1m rows folded into every timeframe the chart has. Stored bars from the
+// first live bucket on are replaced, so the morning scan's partial premarket
+// bars don't double up; 1h buckets follow Yahoo's (on the hour outside the
+// session, :30 inside it). Daily/weekly take today's regular-hours range only,
+// and only when those timeframes are stored (otherwise the chart falls back to
+// the snapshot's context and is left alone).
+const liveH60 = (t) => {
+  const m = liveEt(t).mins;
+  return m >= 570 && m < 960 ? t - ((m - 570) % 60) * 60 : t - (m % 60) * 60;
+};
+function mergeLiveBars(base, live) {
+  if (!base || !live?.length) return base;
+  const out = { ...base };
+  const fold = (key, bucket) => {
+    const agg = [];
+    live.forEach((r) => {
+      const t = bucket(r[0]);
+      const a = agg[agg.length - 1];
+      if (a && a[0] === t) {
+        a[2] = Math.max(a[2], r[2]);
+        a[3] = Math.min(a[3], r[3]);
+        a[4] = r[4];
+        a[5] = (a[5] || 0) + (r[5] || 0);
+      } else agg.push([t, r[1], r[2], r[3], r[4], r[5], LIVE_ROW]);
+    });
+    out[key] = [...(base[key] || []).filter((b) => b[0] < agg[0][0]), ...agg];
+  };
+  fold("1", (t) => t);
+  fold("5", (t) => t - (t % 300));
+  fold("15", (t) => t - (t % 900));
+  fold("60", liveH60);
+  const rth = live.filter((r) => {
+    const m = liveEt(r[0]).mins;
+    return m >= 570 && m < 960;
+  });
+  if (rth.length) {
+    const day = etDateOf(rth[0][0]);
+    const hi = Math.max(...rth.map((r) => r[2]));
+    const lo = Math.min(...rth.map((r) => r[3]));
+    const close = rth[rth.length - 1][4];
+    if (base.D?.length) out.D = [...base.D.filter((b) => b[0] < day), [day, rth[0][1], hi, lo, close, null]];
+    if (base.W?.length) {
+      // weeks are keyed by their Friday (pandas W-FRI), holidays included
+      const d = new Date(`${day}T12:00:00Z`);
+      d.setUTCDate(d.getUTCDate() + ((5 - d.getUTCDay() + 7) % 7));
+      const fri = d.toISOString().slice(0, 10);
+      const w = base.W[base.W.length - 1];
+      if (w[0] === fri) out.W = [...base.W.slice(0, -1), [fri, w[1], Math.max(w[2], hi), Math.min(w[3], lo), close, w[5]]];
+      else if (w[0] < fri) out.W = [...base.W, [fri, rth[0][1], hi, lo, close, null]];
+    }
+  }
+  return out;
+}
+
+function LiveTag({ status }) {
+  if (status === "off") return null;
+  const [color, text, tip] = {
+    live: [TH_CHART.up, "Live · IEX", "Real-time candles from Alpaca's IEX feed, updated every 2s. Volume is IEX only (a few % of the market); the after-close refresh replaces these bars."],
+    pre: [TH_CHART.axis, "Premarket · IEX", "Premarket candles from Alpaca's IEX feed, updated every minute."],
+    closed: [TH_CHART.axis, "IEX · closed", "Today's IEX candles, final until the after-close refresh brings the full-market bars."],
+    error: [TH_CHART.down, "Live paused", "The live feed failed; retrying. Details are in the browser console."],
+  }[status];
+  return (
+    <span title={tip} style={{ display: "inline-flex", alignItems: "center", gap: 6, color, fontSize: 12, marginRight: 10, fontFamily: TH_CHART.font }}>
+      <span style={{ width: 7, height: 7, borderRadius: 4, background: color }} />
+      {text}
+    </span>
+  );
+}
+
 // THE chart: use this anywhere Smaug shows a price chart. A TradingView-style
 // toolbar (title, timeframes, an Indicators menu, then `right`) over
 // ThLevelsChart with the AI's levels dashed and the plan's solid. Timeframe and
@@ -11789,7 +11994,7 @@ function useChartPrefs() {
 // inds/onToggleInd (Chart drives them from its keys and side list).
 function SmaugChart({
   ticker,
-  chartBars,
+  chartBars: storedBars,
   snap = null,
   sugg = null,
   draft = null,
@@ -11811,6 +12016,9 @@ function SmaugChart({
   const inds = indsProp ?? prefs.inds;
   const toggleInd = onToggleInd ?? prefs.toggleInd;
   const [menu, setMenu] = useState(false);
+  // today's chart (no focus day) runs live; a reviewed day is history
+  const live = useLiveBars(ticker, !focusDate && !!storedBars);
+  const chartBars = useMemo(() => mergeLiveBars(storedBars, live.rows), [storedBars, live.rows]);
   const replay = useReplay(chartBars?.[tf], focusDate, `${ticker}|${focusDate || ""}`);
   const { markers: signalMarkers, notes: markerNotes, patterns } = useChartMarkers(ticker, focusDate, inds, chartBars?.["1"] || chartBars?.[tf]);
   // Pattern badges on the last 3 closed candles only, like the Pine labels
@@ -11912,6 +12120,7 @@ function SmaugChart({
         {sep}
         <ReplayControls replay={replay} dayPicker={!focusDate} />
         <span style={{ marginLeft: "auto" }} />
+        <LiveTag status={live.status} />
         {right}
       </div>
       {markerNotes.length > 0 && (
