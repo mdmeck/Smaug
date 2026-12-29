@@ -11681,6 +11681,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       };
       const ts = chart.timeScale();
       const conv = { x: (t) => ts.logicalToCoordinate(tToL(t)), y: (p) => series.priceToCoordinate(p) };
+      window.__smaugDraw = { tf, times, tToL, lToT, conv, ts };
       const toPt = (x, y) => {
         const l = ts.coordinateToLogical(x);
         const p = series.coordinateToPrice(y);
