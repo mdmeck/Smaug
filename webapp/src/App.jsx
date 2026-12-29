@@ -11071,7 +11071,7 @@ function drawPlace(kind, pts, pt) {
     const entry = pts[0].p;
     // the drag sets the stop; it can only sit on the losing side
     const stop = kind === "long" ? Math.min(pt.p, entry) : Math.max(pt.p, entry);
-    return [pts[0], { t: pt.t, p: stop }, { t: pt.t, p: entry + DRAW_R * (entry - stop) }];
+    return [pts[0], { t: pt.t, p: stop }, { t: pt.t, p: Math.round((entry + DRAW_R * (entry - stop)) * 100) / 100 }];
   }
   return [pts[0], pt];
 }
@@ -11680,10 +11680,21 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
         return times[i] + (l - i) * (times[i + 1] - times[i]);
       };
       const ts = chart.timeScale();
-      const conv = { x: (t) => ts.logicalToCoordinate(tToL(t)), y: (p) => series.priceToCoordinate(p) };
-      window.__smaugDraw = { tf, times, tToL, lToT, conv, ts };
+      // the library maps whole bar positions only (a fractional one comes back
+      // as 0, and the reverse rounds), so the part between bars is done here
+      const lToX = (l) => {
+        const i = Math.floor(l);
+        const x = ts.logicalToCoordinate(i);
+        return x == null ? null : x + (l - i) * ts.options().barSpacing;
+      };
+      const xToL = (x) => {
+        const i = ts.coordinateToLogical(x);
+        const xi = i == null ? null : ts.logicalToCoordinate(i);
+        return xi == null ? null : i + (x - xi) / ts.options().barSpacing;
+      };
+      const conv = { x: (t) => lToX(tToL(t)), y: (p) => series.priceToCoordinate(p) };
       const toPt = (x, y) => {
-        const l = ts.coordinateToLogical(x);
+        const l = xToL(x);
         const p = series.coordinateToPrice(y);
         return l == null || p == null ? null : { t: Math.round(lToT(l)), p: Math.round(p * 100) / 100 };
       };
@@ -11752,7 +11763,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
           stop(e);
           box.setPointerCapture?.(e.pointerId);
           st.selected = hit.id;
-          st.drag = { base: hit, handle: null, from: { l: ts.coordinateToLogical(at.x), p: pt.p } };
+          st.drag = { base: hit, handle: null, from: { l: xToL(at.x), p: pt.p } };
           return prim.redraw();
         }
         if (st.selected) {
@@ -11779,7 +11790,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
         let pts;
         if (st.drag.handle != null) pts = drawHandle(b.kind, b.pts, st.drag.handle, pt);
         else {
-          const dl = ts.coordinateToLogical(at.x) - st.drag.from.l;
+          const dl = xToL(at.x) - st.drag.from.l;
           const dp = pt.p - st.drag.from.p;
           pts = b.pts.map((q) => ({ t: Math.round(lToT(tToL(q.t) + dl)), p: Math.round((q.p + dp) * 100) / 100 }));
         }
