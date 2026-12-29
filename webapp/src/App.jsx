@@ -11887,7 +11887,7 @@ function useLiveBars(ticker, enabled) {
         if (since == null) since = s.pre;
         const now = data.now;
         if (now < s.pre) return later((s.pre - now) * 1000), publish("off");
-        if (now < s.open) return later(LIVE_PRE_MS), publish("pre");
+        if (now < s.open) return later(Math.min(LIVE_PRE_MS, (s.open - now) * 1000 + 500)), publish("pre");
         // one last poll just after the close picks up the final minute
         if (now < s.close + 90) return later(now < s.close ? LIVE_RTH_MS : (s.close + 90 - now) * 1000), publish("live");
         publish("closed");
@@ -11917,9 +11917,8 @@ function useLiveBars(ticker, enabled) {
   return state;
 }
 
-// Live 1m rows folded into every timeframe the chart has. Stored bars from the
-// first live bucket on are replaced, so the morning scan's partial premarket
-// bars don't double up; 1h buckets follow Yahoo's (on the hour outside the
+// Live 1m rows folded into every timeframe the chart has, after the stored
+// bars (the morning scan's, through ~08:30 ET); 1h buckets follow Yahoo's (on the hour outside the
 // session, :30 inside it). Daily/weekly take today's regular-hours range only,
 // and only when those timeframes are stored (otherwise the chart falls back to
 // the snapshot's context and is left alone).
@@ -11942,7 +11941,13 @@ function mergeLiveBars(base, live) {
         a[5] = (a[5] || 0) + (r[5] || 0);
       } else agg.push([t, r[1], r[2], r[3], r[4], r[5], LIVE_ROW]);
     });
-    out[key] = [...(base[key] || []).filter((b) => b[0] < agg[0][0]), ...agg];
+    // stored bars win where they exist: IEX trades so little premarket that
+    // its bars are sparse dashes next to the scan's. Live takes over from the
+    // stored series' last bucket (the scan's last bar is often partial).
+    const stored = base[key] || [];
+    const last = stored.length ? bucket(stored[stored.length - 1][0]) : -Infinity;
+    const cut = Math.max(agg[0][0], last);
+    out[key] = [...stored.filter((b) => b[0] < cut), ...agg.filter((a) => a[0] >= cut)];
   };
   fold("1", (t) => t);
   fold("5", (t) => t - (t % 300));
