@@ -1138,3 +1138,26 @@ create policy "live_quotes_owner_read"
   on live_quotes
   for select
   using (auth.uid() = user_id);
+
+-- Chart drawings (line, ray, rectangle, long/short position, freehand), drawn
+-- on SmaugChart and kept per ticker. Points are {t: epoch seconds, p: price},
+-- so one drawing lands in the same place on every timeframe. Long/short pts
+-- are [entry, stop, target]; the box spans entry.t to stop.t. id is made in
+-- the browser so a new drawing can be saved and edited without a round trip.
+create table if not exists chart_drawings (
+  id uuid primary key,
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  ticker text not null,
+  kind text not null check (kind in ('line', 'ray', 'rect', 'long', 'short', 'brush')),
+  pts jsonb not null,
+  style jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists chart_drawings_ticker on chart_drawings (user_id, ticker);
+alter table chart_drawings enable row level security;
+create policy "chart_drawings_owner_all"
+  on chart_drawings
+  for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
