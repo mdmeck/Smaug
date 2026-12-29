@@ -11818,9 +11818,10 @@ function useChartPrefs() {
 // ---------- live bars ----------
 // Today's candles in real time from Alpaca's free IEX feed, via the live-bars
 // Edge Function (it holds the keys; see supabase/functions/live-bars). IEX is
-// a few % of market volume, so these are stand-ins: prices are right, volume
-// is a sliver. Nothing is stored; the after-close chart refresh brings the real
-// bars. Polls only while all of these hold: signed in (the function refuses
+// a few % of the market's trades, so its bars are stand-ins: close to the real
+// ones, but opens, closes and wicks differ by cents and volume is a sliver.
+// Each bar is swapped for the full-market (SIP) one once it's 16 minutes old,
+// as early as Alpaca's free plan allows. Nothing is stored. Polls only while all of these hold: signed in (the function refuses
 // anyone else), the chart is on screen in a visible tab, and it's a market day
 // during premarket (every 60s) or regular hours (every 2s). Never after hours.
 const LIVE_RTH_MS = 2000;
@@ -11846,8 +11847,10 @@ function useLiveBars(ticker, enabled) {
   useEffect(() => {
     setState({ rows: null, status: "off" });
     if (!enabled || !ticker) return;
-    const byTime = new Map(); // minute -> [t, o, h, l, c, v]
+    const byTime = new Map(); // minute -> [t, o, h, l, c, v], IEX
+    const sipByTime = new Map(); // the same minute from the full market, once 16m old
     let since = null; // first minute without a completed bar
+    let sipSince = 0; // first minute without a full-market bar (0: from premarket)
     let timer = null;
     let stopped = false;
     let inflight = false;
@@ -11856,8 +11859,11 @@ function useLiveBars(ticker, enabled) {
       clearTimeout(timer);
       timer = setTimeout(poll, ms);
     };
-    const publish = (status) =>
-      setState({ rows: [...byTime.values()].sort((a, b) => a[0] - b[0]), status });
+    const publish = (status) => {
+      const rows = new Map(byTime);
+      sipByTime.forEach((b, t) => rows.set(t, b));
+      setState({ rows: [...rows.values()].sort((a, b) => a[0] - b[0]), status });
+    };
     async function poll() {
       timer = null;
       if (stopped || inflight) return;
@@ -11872,7 +11878,7 @@ function useLiveBars(ticker, enabled) {
       }
       inflight = true;
       try {
-        const q = `symbol=${encodeURIComponent(ticker)}${since ? `&since=${since}` : ""}`;
+        const q = `symbol=${encodeURIComponent(ticker)}${since ? `&since=${since}` : ""}&sip_since=${sipSince}`;
         const { data, error } = await supabase.functions.invoke(`live-bars?${q}`, { method: "GET" });
         if (stopped) return;
         if (error) throw error;
@@ -11883,6 +11889,10 @@ function useLiveBars(ticker, enabled) {
           since = Math.max(since || 0, b[0] + 60);
         });
         if (data.forming) byTime.set(data.forming[0], data.forming);
+        if (data.sip) {
+          data.sip.forEach((b) => sipByTime.set(b[0], b));
+          sipSince = data.sip_through;
+        }
         if (!s) return publish("off"); // holiday
         if (since == null) since = s.pre;
         const now = data.now;
@@ -11974,7 +11984,7 @@ function mergeLiveBars(base, live) {
 function LiveTag({ status }) {
   if (status === "off") return null;
   const [color, text, tip] = {
-    live: [TH_CHART.up, "Live · IEX", "Real-time candles from Alpaca's IEX feed, updated every 2s. Volume is IEX only (a few % of the market); the after-close refresh replaces these bars."],
+    live: [TH_CHART.up, "Live · IEX", "The newest ~16 candles are real-time from Alpaca's IEX feed (a few % of the market's trades and volume, so opens, closes and wicks can differ by cents), updated every 2s. Older candles are swapped for the full-market bars as Alpaca's free plan releases them, 15 minutes late."],
     pre: [TH_CHART.axis, "Premarket · IEX", "Premarket candles from Alpaca's IEX feed, updated every minute."],
     closed: [TH_CHART.axis, "IEX · closed", "Today's IEX candles, final until the after-close refresh brings the full-market bars."],
     error: [TH_CHART.down, "Live paused", "The live feed failed; retrying. Details are in the browser console."],

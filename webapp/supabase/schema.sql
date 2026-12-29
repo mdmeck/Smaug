@@ -1104,3 +1104,37 @@ create policy "strategies_owner_all"
 -- which of the trader's strategies a trade belongs to (strategies.slug); NULL
 -- on rows logged before Dec 2026 or left untagged
 alter table journal_entries add column if not exists strategy text;
+
+-- Live quotes: the latest price of every watchlist ticker, refreshed once a
+-- minute from premarket to the close by the watch-tick Edge Function (Alpaca's
+-- free IEX feed), which pg_cron calls. One row per ticker, overwritten; no
+-- history. What alerts will read, so it runs with the app closed. IEX volume
+-- is a few % of the market's: use day_volume/minute_volume for shape only.
+-- The cron job and its secret are set up by live_quotes.sql.
+create table if not exists live_quotes (
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  ticker text not null,
+  price numeric not null,
+  trade_at timestamptz not null,
+  prev_close numeric,
+  day_open numeric,
+  day_high numeric,
+  day_low numeric,
+  day_volume bigint,
+  minute_at timestamptz,
+  minute_open numeric,
+  minute_high numeric,
+  minute_low numeric,
+  minute_close numeric,
+  minute_volume bigint,
+  feed text not null default 'iex',
+  updated_at timestamptz not null default now(),
+  primary key (user_id, ticker)
+);
+
+alter table live_quotes enable row level security;
+
+create policy "live_quotes_owner_read"
+  on live_quotes
+  for select
+  using (auth.uid() = user_id);
