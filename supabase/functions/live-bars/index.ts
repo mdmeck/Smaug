@@ -13,6 +13,11 @@
 //            start), [t, o, h, l, c, v]; only fetched once a minute has closed
 //            since `since`, so most polls cost one Alpaca call
 //   forming  the current minute built from IEX trades so far, or null
+//   sip      with &sip_since=<epoch s>: full-market (SIP) 1m bars from then up
+//            to sip_through. The free plan withholds SIP's latest 15 minutes,
+//            so the browser shows IEX only for the newest ~16 bars and swaps
+//            in the real bar (prices and volume) as each one ages past that.
+//            Fetched once a minute; omitted if the SIP call fails.
 //
 // The browser decides when to call (2s in regular hours, 60s premarket, never
 // outside them or with the tab hidden). Market data only: no account or order
@@ -98,6 +103,9 @@ async function paged(url: string, key: "bars" | "trades") {
 }
 
 const iso = (sec: number) => new Date(sec * 1000).toISOString();
+// a failed SIP call isn't retried for 5 minutes, so a plan limit can't double
+// every 2s poll
+let sipPausedUntil = 0;
 
 async function handle(req: Request, json: (b: unknown, s?: number) => Response) {
   const url = new URL(req.url);
@@ -126,7 +134,25 @@ async function handle(req: Request, json: (b: unknown, s?: number) => Response) 
     now < s.close + 60 * 240
       ? paged(`${DATA}/v2/stocks/${sym}/trades?feed=iex&limit=10000&sort=asc&start=${iso(minute)}`, "trades")
       : Promise.resolve([]);
-  const [rawBars, trades] = await Promise.all([barsP, tradesP]);
+  // full-market bars old enough for the free plan (16m back, to be safe)
+  const sipThrough = minute - 16 * 60;
+  const sipParam = Number(url.searchParams.get("sip_since"));
+  const sipSince = Number.isFinite(sipParam) && sipParam > 0 ? Math.max(sipParam, s.pre) : s.pre;
+  const sipP =
+    url.searchParams.has("sip_since") && sipThrough > sipSince && nowMs > sipPausedUntil
+      ? paged(
+          `${DATA}/v2/stocks/${sym}/bars?timeframe=1Min&feed=sip&adjustment=split&limit=10000&sort=asc&start=${iso(sipSince)}&end=${iso(sipThrough - 1)}`,
+          "bars",
+        ).catch((e) => {
+          console.error("sip", e);
+          sipPausedUntil = nowMs + 300_000;
+          return null;
+        })
+      : Promise.resolve(null);
+  const [rawBars, trades, rawSip] = await Promise.all([barsP, tradesP, sipP]);
+  const sip = rawSip
+    ?.map((b) => [toSec(b.t), b.o, b.h, b.l, b.c, b.v])
+    .filter((b) => b[0] >= sipSince && b[0] < sipThrough);
 
   const bars = rawBars
     .map((b) => [toSec(b.t), b.o, b.h, b.l, b.c, b.v])
@@ -140,7 +166,7 @@ async function handle(req: Request, json: (b: unknown, s?: number) => Response) 
     forming[4] = t.p;
     forming[5] += t.s;
   }
-  return json({ now, session: s, bars, forming, feed: "iex" });
+  return json({ now, session: s, bars, forming, feed: "iex", ...(sip ? { sip, sip_through: sipThrough } : {}) });
 }
 
 // A poll every 2s shouldn't wait on the auth server each time: a token that
