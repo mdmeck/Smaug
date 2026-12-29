@@ -1,0 +1,185 @@
+// live-bars: real-time 1m candles for the webapp's charts, from Alpaca's free
+// IEX feed, while the trader has a chart open.
+//
+// IEX is a few % of consolidated volume, so these are stand-in candles: prices
+// track the full market closely, volume does not. The stored chart bars
+// (watchlist_charts, refreshed after the close) replace them. Nothing here is
+// written to the database; the browser keeps them in memory.
+//
+// GET ?symbol=SPY&since=<epoch s>
+//   session  today's schedule from Alpaca's calendar (epoch s: pre, open,
+//            close), or null on a market holiday / weekend
+//   bars     completed 1m bars with t >= since (default: today's premarket
+//            start), [t, o, h, l, c, v]; only fetched once a minute has closed
+//            since `since`, so most polls cost one Alpaca call
+//   forming  the current minute built from IEX trades so far, or null
+//
+// The browser decides when to call (2s in regular hours, 60s premarket, never
+// outside them or with the tab hidden). Market data only: no account or order
+// endpoint is called. The calendar is on the trading host but is a read-only
+// market schedule.
+//
+// Auth: the caller must be signed in as the Smaug user. verify_jwt is off
+// because this checks the token itself against /auth/v1/user, which also
+// works with the project's asymmetric signing keys.
+
+const OWNER = "c0b48756-5f94-4862-886a-8ecdb7099ef6";
+const NY = "America/New_York";
+const DATA = "https://data.alpaca.markets";
+const TRADING = (Deno.env.get("ALPACA_TRADING_URL") ?? "https://paper-api.alpaca.markets").replace(/\/$/, "");
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
+const APIKEY = Deno.env.get("SUPABASE_ANON_KEY") ?? "sb_publishable_e3RuFiItE8K2lwt5IXkhIw_vowfx3AS";
+const ORIGINS = [/^https:\/\/mdmeck\.github\.io$/, /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/];
+
+const alpacaHeaders = () => ({
+  "APCA-API-KEY-ID": Deno.env.get("ALPACA_API_KEY_ID") ?? "",
+  "APCA-API-SECRET-KEY": Deno.env.get("ALPACA_API_SECRET_KEY") ?? "",
+});
+
+const etParts = new Intl.DateTimeFormat("en-US", {
+  timeZone: NY,
+  hourCycle: "h23",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+const parts = (ms: number) => Object.fromEntries(etParts.formatToParts(ms).map((p) => [p.type, p.value]));
+const etDate = (ms: number) => {
+  const p = parts(ms);
+  return `${p.year}-${p.month}-${p.day}`;
+};
+// epoch seconds of an ET wall-clock time ("0930" or "09:30") on a date
+const etEpoch = (date: string, hhmm: string) => {
+  const [y, mo, d] = date.split("-").map(Number);
+  const hm = hhmm.replace(":", "");
+  const guess = Date.UTC(y, mo - 1, d, +hm.slice(0, 2), +hm.slice(2, 4));
+  const p = parts(guess);
+  const offset = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - guess;
+  return (guess - offset) / 1000;
+};
+// Alpaca's timestamps carry nanoseconds; Date.parse wants milliseconds at most
+const toSec = (iso: string) => Date.parse(iso.replace(/(\.\d{3})\d+/, "$1")) / 1000;
+
+type Session = { date: string; pre: number; open: number; close: number } | null;
+let calCache: { date: string; session: Session } | null = null;
+
+async function alpaca(url: string) {
+  const r = await fetch(url, { headers: alpacaHeaders() });
+  if (!r.ok) throw Object.assign(new Error(`Alpaca ${r.status}: ${(await r.text()).slice(0, 300)}`), { status: r.status });
+  return r.json();
+}
+
+async function session(nowMs: number): Promise<Session> {
+  const date = etDate(nowMs);
+  if (calCache?.date === date) return calCache.session;
+  const cal = await alpaca(`${TRADING}/v2/calendar?start=${date}&end=${date}`);
+  const day = Array.isArray(cal) ? cal.find((c) => c.date === date) : null;
+  const s = day
+    ? { date, pre: etEpoch(date, day.session_open ?? "0400"), open: etEpoch(date, day.open), close: etEpoch(date, day.close) }
+    : null;
+  calCache = { date, session: s };
+  return s;
+}
+
+// every page of a paged Alpaca data endpoint
+async function paged(url: string, key: "bars" | "trades") {
+  const out: any[] = [];
+  let token = "";
+  for (let i = 0; i < 20; i++) {
+    const j = await alpaca(url + (token ? `&page_token=${token}` : ""));
+    out.push(...(j[key] ?? []));
+    token = j.next_page_token;
+    if (!token) break;
+  }
+  return out;
+}
+
+const iso = (sec: number) => new Date(sec * 1000).toISOString();
+
+async function handle(req: Request, json: (b: unknown, s?: number) => Response) {
+  const url = new URL(req.url);
+  const symbol = (url.searchParams.get("symbol") ?? "SPY").toUpperCase();
+  if (!/^[A-Z][A-Z.]{0,5}$/.test(symbol)) return json({ error: "bad symbol" }, 400);
+  const nowMs = Date.now();
+  const now = Math.floor(nowMs / 1000);
+  const s = await session(nowMs);
+  if (!s || now < s.pre) return json({ now, session: s, bars: [], forming: null, feed: "iex" });
+
+  const sinceParam = Number(url.searchParams.get("since"));
+  const since = Number.isFinite(sinceParam) && sinceParam > 0 ? Math.max(sinceParam, s.pre) : s.pre;
+  const minute = now - (now % 60);
+  const sym = encodeURIComponent(symbol);
+
+  // completed bars, only when a whole minute may have closed since `since`
+  const barsP =
+    minute > since
+      ? paged(
+          `${DATA}/v2/stocks/${sym}/bars?timeframe=1Min&feed=iex&adjustment=split&limit=10000&sort=asc&start=${iso(since)}`,
+          "bars",
+        )
+      : Promise.resolve([]);
+  // the forming minute, from its trades (regular + extended hours only)
+  const tradesP =
+    now < s.close + 60 * 240
+      ? paged(`${DATA}/v2/stocks/${sym}/trades?feed=iex&limit=10000&sort=asc&start=${iso(minute)}`, "trades")
+      : Promise.resolve([]);
+  const [rawBars, trades] = await Promise.all([barsP, tradesP]);
+
+  const bars = rawBars
+    .map((b) => [toSec(b.t), b.o, b.h, b.l, b.c, b.v])
+    .filter((b) => b[0] >= since && b[0] < minute);
+  let forming: number[] | null = null;
+  for (const t of trades) {
+    if (toSec(t.t) < minute) continue;
+    if (!forming) forming = [minute, t.p, t.p, t.p, t.p, 0];
+    forming[2] = Math.max(forming[2], t.p);
+    forming[3] = Math.min(forming[3], t.p);
+    forming[4] = t.p;
+    forming[5] += t.s;
+  }
+  return json({ now, session: s, bars, forming, feed: "iex" });
+}
+
+// A poll every 2s shouldn't wait on the auth server each time: a token that
+// checked out is trusted for a minute (access tokens live an hour).
+const okTokens = new Map<string, number>();
+async function isOwner(auth: string) {
+  const now = Date.now();
+  if ((okTokens.get(auth) ?? 0) > now) return true;
+  if (!auth.startsWith("Bearer ")) return false;
+  const who = await fetch(`${SUPABASE_URL}/auth/v1/user`, { headers: { Authorization: auth, apikey: APIKEY } });
+  const user = who.ok ? await who.json() : null;
+  if (user?.id !== OWNER) return false;
+  for (const [k, exp] of okTokens) if (exp <= now) okTokens.delete(k);
+  okTokens.set(auth, now + 60_000);
+  return true;
+}
+
+Deno.serve(async (req) => {
+  const origin = req.headers.get("Origin") ?? "";
+  const cors: Record<string, string> = ORIGINS.some((re) => re.test(origin))
+    ? {
+        "Access-Control-Allow-Origin": origin,
+        "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
+        "Access-Control-Allow-Methods": "GET, OPTIONS",
+        Vary: "Origin",
+      }
+    : {};
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...cors } });
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+  if (req.method !== "GET") return json({ error: "GET only" }, 405);
+
+  const auth = req.headers.get("Authorization") ?? "";
+  if (!(await isOwner(auth))) return json({ error: "not signed in as the Smaug user" }, 401);
+
+  try {
+    return await handle(req, json);
+  } catch (e) {
+    const status = (e as { status?: number }).status === 429 ? 429 : 502;
+    return json({ error: String((e as Error).message ?? e) }, status);
+  }
+});
