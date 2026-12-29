@@ -165,6 +165,9 @@ Deno.serve(async (req) => {
         "Access-Control-Allow-Origin": origin,
         "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
         "Access-Control-Allow-Methods": "GET, OPTIONS",
+        // each preflight is a billed invocation too: let the browser reuse it
+        // (Chrome caps this at 2h; its default is 5s, i.e. one per poll)
+        "Access-Control-Max-Age": "7200",
         Vary: "Origin",
       }
     : {};
