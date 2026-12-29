@@ -11038,14 +11038,312 @@ function thProfileLevelsPrimitive() {
   };
 }
 
+// ---------- chart drawings ----------
+// TradingView-style drawings on SmaugChart: line, ray, rectangle, long and
+// short position, freehand. Kept per ticker in `chart_drawings` as
+// {t: epoch seconds, p: price} points, so a drawing sits in the same place on
+// every timeframe (between bars it's interpolated, past the last bar
+// extrapolated). Placing: click-drag, or click then click. Selecting (with the
+// pointer tool): click a drawing; drag a handle to reshape it, the body to move
+// it; Delete or Backspace removes it, Escape lets go.
+const DRAW_TOOLS = [
+  ["cursor", "Pointer", "M5 3l12 9-5 1 3 6-2 1-3-6-4 4z"],
+  ["line", "Trend line", "M4 20L20 4"],
+  ["ray", "Ray", "M4 20L20 4M14 4h6v6"],
+  ["rect", "Rectangle", "M4 6h16v12H4z"],
+  ["long", "Long position", "M4 12h16M4 4h16v8H4zM4 12h16v8H4z"],
+  ["short", "Short position", "M4 12h16M4 4h16v8H4zM4 12h16v8H4z"],
+  ["brush", "Freehand", "M4 18c3-6 5 2 8-4s5-4 8-8"],
+];
+const DRAW_COLOR = "#5b8cff";
+const DRAW_R = 3; // long/short default: target 3R from entry, the 1:3 the trader grades by
+
+// default points for a new drawing from its first point, and how the drag
+// that places it reshapes them
+const drawInit = (kind, pt) =>
+  kind === "brush"
+    ? [pt]
+    : kind === "long" || kind === "short"
+    ? [pt, { ...pt }, { ...pt }]
+    : [pt, { ...pt }];
+function drawPlace(kind, pts, pt) {
+  if (kind === "long" || kind === "short") {
+    const entry = pts[0].p;
+    // the drag sets the stop; it can only sit on the losing side
+    const stop = kind === "long" ? Math.min(pt.p, entry) : Math.max(pt.p, entry);
+    return [pts[0], { t: pt.t, p: stop }, { t: pt.t, p: entry + DRAW_R * (entry - stop) }];
+  }
+  return [pts[0], pt];
+}
+// a handle dragged to pt
+function drawHandle(kind, pts, i, pt) {
+  const out = pts.map((x) => ({ ...x }));
+  if (kind === "long" || kind === "short") {
+    if (i === 0) out[0] = pt;
+    else {
+      out[i] = pt;
+      out[3 - i].t = pt.t; // stop and target share the box's right edge
+    }
+    return out;
+  }
+  out[i] = pt;
+  return out;
+}
+
+// distance from (px, py) to segment a-b
+const segDist = (px, py, ax, ay, bx, by) => {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len = dx * dx + dy * dy;
+  const k = len ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len)) : 0;
+  return Math.hypot(px - (ax + k * dx), py - (ay + k * dy));
+};
+// a ray from a through b, clipped far past the chart's edge
+const rayEnd = (a, b, w) => {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  if (!dx && !dy) return b;
+  const k = (Math.abs(dx) > 0.01 ? (dx > 0 ? w + 50 - a.x : -50 - a.x) / dx : 1e4 / Math.hypot(dx, dy)) || 1;
+  return { x: a.x + dx * Math.max(k, 1), y: a.y + dy * Math.max(k, 1) };
+};
+
+// pixel geometry of a drawing; null if it's off the price scale
+function drawPx(d, conv) {
+  const xy = d.pts.map((q) => ({ x: conv.x(q.t), y: conv.y(q.p) }));
+  return xy.some((q) => q.x == null || q.y == null) ? null : xy;
+}
+
+function drawHit(d, xy, x, y, w) {
+  const near = 6;
+  if (d.kind === "line") return segDist(x, y, xy[0].x, xy[0].y, xy[1].x, xy[1].y) < near;
+  if (d.kind === "ray") {
+    const e = rayEnd(xy[0], xy[1], w);
+    return segDist(x, y, xy[0].x, xy[0].y, e.x, e.y) < near;
+  }
+  if (d.kind === "brush") return xy.some((q, i) => i && segDist(x, y, xy[i - 1].x, xy[i - 1].y, q.x, q.y) < near);
+  // rect, long, short: anywhere in the box
+  const ys = d.kind === "rect" ? [xy[0].y, xy[1].y] : [xy[1].y, xy[2].y];
+  const x1 = Math.min(xy[0].x, xy[1].x);
+  const x2 = Math.max(xy[0].x, xy[1].x);
+  return x >= x1 - near && x <= x2 + near && y >= Math.min(...ys) - near && y <= Math.max(...ys) + near;
+}
+// where a drawing's handles are: [index into pts, x, y]
+const drawHandles = (d, xy) =>
+  d.kind === "brush" ? [] : d.kind === "long" || d.kind === "short" ? [[0, xy[0].x, xy[0].y], [1, xy[1].x, xy[1].y], [2, xy[2].x, xy[2].y]] : xy.map((q, i) => [i, q.x, q.y]);
+
+// One primitive draws them all. `state()` gives {list, pending, selected,
+// conv}; conv maps points to pixels on the chart as it is right now.
+function thDrawingsPrimitive(state) {
+  let requestUpdate = null;
+  const fmt = (v) => v.toFixed(2);
+  const renderer = {
+    draw(target) {
+      const { list, pending, selected, conv } = state();
+      if (!conv) return;
+      target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+        const w = mediaSize.width;
+        ctx.font = `11px ${TH_CHART.font}`;
+        ctx.textBaseline = "middle";
+        for (const d of pending ? [...list, pending] : list) {
+          const xy = drawPx(d, conv);
+          if (!xy) continue;
+          ctx.strokeStyle = DRAW_COLOR;
+          ctx.fillStyle = DRAW_COLOR;
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          if (d.kind === "line") {
+            ctx.moveTo(xy[0].x, xy[0].y);
+            ctx.lineTo(xy[1].x, xy[1].y);
+            ctx.stroke();
+          } else if (d.kind === "ray") {
+            const e = rayEnd(xy[0], xy[1], w);
+            ctx.moveTo(xy[0].x, xy[0].y);
+            ctx.lineTo(e.x, e.y);
+            ctx.stroke();
+          } else if (d.kind === "brush") {
+            ctx.lineJoin = "round";
+            ctx.lineCap = "round";
+            xy.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)));
+            ctx.stroke();
+          } else if (d.kind === "rect") {
+            const x = Math.min(xy[0].x, xy[1].x);
+            const y = Math.min(xy[0].y, xy[1].y);
+            const rw = Math.abs(xy[1].x - xy[0].x);
+            const rh = Math.abs(xy[1].y - xy[0].y);
+            ctx.fillStyle = "rgba(91, 140, 255, 0.12)";
+            ctx.fillRect(x, y, rw, rh);
+            ctx.strokeRect(x + 0.5, y + 0.5, rw, rh);
+          } else {
+            // long/short: target zone green, stop zone red, entry line between
+            const [en, st, tg] = xy;
+            const x1 = Math.min(en.x, st.x);
+            const bw = Math.max(Math.abs(st.x - en.x), 2);
+            ctx.fillStyle = "rgba(8, 153, 129, 0.2)";
+            ctx.fillRect(x1, Math.min(en.y, tg.y), bw, Math.abs(tg.y - en.y));
+            ctx.fillStyle = "rgba(242, 54, 69, 0.2)";
+            ctx.fillRect(x1, Math.min(en.y, st.y), bw, Math.abs(st.y - en.y));
+            ctx.strokeStyle = TH_CHART.text;
+            ctx.lineWidth = 1;
+            ctx.moveTo(x1, Math.round(en.y) + 0.5);
+            ctx.lineTo(x1 + bw, Math.round(en.y) + 0.5);
+            ctx.stroke();
+            const [pe, ps, pt] = d.pts.map((q) => q.p);
+            const risk = Math.abs(pe - ps);
+            const pct = (v) => `${((Math.abs(v - pe) / pe) * 100).toFixed(2)}%`;
+            const label = (text, y, color) => {
+              const tw = ctx.measureText(text).width + 10;
+              ctx.fillStyle = color;
+              ctx.fillRect(x1 + bw / 2 - tw / 2, y - 9, tw, 18);
+              ctx.fillStyle = "#fff";
+              ctx.fillText(text, x1 + bw / 2 - tw / 2 + 5, y);
+            };
+            const up = tg.y < en.y; // target drawn above the entry
+            label(`Target ${fmt(pt)}  ${fmt(Math.abs(pt - pe))} (${pct(pt)})`, tg.y + (up ? -12 : 12), "rgba(8, 153, 129, 0.9)");
+            label(`Stop ${fmt(ps)}  ${fmt(risk)} (${pct(ps)})`, st.y + (up ? 12 : -12), "rgba(242, 54, 69, 0.9)");
+            if (risk > 0) label(`R ${(Math.abs(pt - pe) / risk).toFixed(1)}`, en.y + (up ? 12 : -12), "rgba(54, 58, 69, 0.95)");
+          }
+          if (d.id === selected) {
+            for (const [, hx, hy] of drawHandles(d, xy)) {
+              ctx.beginPath();
+              ctx.fillStyle = TH_CHART.bg;
+              ctx.strokeStyle = DRAW_COLOR;
+              ctx.lineWidth = 1.5;
+              ctx.arc(hx, hy, 4.5, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+            }
+          }
+        }
+      });
+    },
+  };
+  const view = { renderer: () => renderer, zOrder: () => "top" };
+  return {
+    attached(p) {
+      requestUpdate = p.requestUpdate;
+    },
+    detached() {
+      requestUpdate = null;
+    },
+    paneViews: () => [view],
+    updateAllViews() {},
+    redraw() {
+      if (requestUpdate) requestUpdate();
+    },
+  };
+}
+
+// This ticker's drawings, loaded once and saved as they change. Saving is
+// fire-and-forget: a failed write is logged and the drawing stays on screen.
+function useDrawings(ticker) {
+  const [list, setList] = useState([]);
+  useEffect(() => {
+    setList([]);
+    if (!ticker) return;
+    let gone = false;
+    supabase
+      .from("chart_drawings")
+      .select("id,kind,pts")
+      .eq("ticker", ticker)
+      .order("created_at")
+      .then(({ data, error }) => {
+        if (error) console.warn("drawings:", error.message);
+        if (!gone && data) setList(data);
+      });
+    return () => {
+      gone = true;
+    };
+  }, [ticker]);
+  const save = (d) => {
+    setList((l) => (l.some((x) => x.id === d.id) ? l.map((x) => (x.id === d.id ? d : x)) : [...l, d]));
+    supabase
+      .from("chart_drawings")
+      .upsert({ id: d.id, ticker, kind: d.kind, pts: d.pts, updated_at: new Date().toISOString() })
+      .then(({ error }) => error && console.warn("drawing save:", error.message));
+  };
+  const remove = (id) => {
+    setList((l) => l.filter((x) => x.id !== id));
+    supabase
+      .from("chart_drawings")
+      .delete()
+      .eq("id", id)
+      .then(({ error }) => error && console.warn("drawing delete:", error.message));
+  };
+  return { list, save, remove };
+}
+
+function DrawToolbar({ tool, setTool }) {
+  return (
+    <div
+      style={{
+        width: 38,
+        flex: "none",
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        gap: 2,
+        paddingTop: 6,
+        borderRight: `1px solid ${TH_CHART.edge}`,
+      }}
+    >
+      {DRAW_TOOLS.map(([k, name, path]) => {
+        const on = tool === k;
+        const tint = k === "long" ? TH_CHART.up : k === "short" ? TH_CHART.down : null;
+        return (
+          <button
+            key={k}
+            title={k === "cursor" ? "Pointer: select, move, delete (Del)" : `${name}: click-drag, or click twice`}
+            onClick={() => setTool(k)}
+            style={{
+              width: 30,
+              height: 30,
+              display: "grid",
+              placeItems: "center",
+              border: "none",
+              borderRadius: 4,
+              cursor: "pointer",
+              background: on ? "rgba(41, 98, 255, 0.18)" : "transparent",
+              color: on ? TH_CHART.active : TH_CHART.text,
+            }}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round">
+              {tint ? (
+                <>
+                  <rect x="4" y={k === "long" ? 4 : 12} width="16" height="8" fill={tint} fillOpacity="0.35" stroke="none" />
+                  <rect x="4" y={k === "long" ? 12 : 4} width="16" height="8" fill={k === "long" ? TH_CHART.down : TH_CHART.up} fillOpacity="0.35" stroke="none" />
+                  <path d="M4 12h16" />
+                </>
+              ) : (
+                <path d={path} />
+              )}
+            </svg>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 // Replay: a bar is shown when it had opened by the cutoff (epoch seconds).
 // Daily/weekly bars are dated, and only count once that session has closed, so
 // a replay at 10:13 never shows the day's own high and low.
 const replayEnd = (t) => (typeof t === "number" ? t : Date.parse(`${t}T21:00:00Z`) / 1000);
 const replayKeep = (cut) => (d) => cut == null || replayEnd(d.time) <= cut;
 
-function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, height = TH_CHART_HEIGHT, aiLabels = false, aiBold = false, view = null, indicators = [], replayCut = null, markers = [], onPickTime = null, fixed = false }) {
+function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, height = TH_CHART_HEIGHT, aiLabels = false, aiBold = false, view = null, indicators = [], replayCut = null, markers = [], onPickTime = null, fixed = false, drawings = null, tool = "cursor", onToolDone = null }) {
   const boxRef = useRef(null);
+  // drawings: the latest props for the chart's listeners, and the in-progress
+  // state (placing, selected, dragging), which outlives a chart re-create
+  const drawingsRef = useRef(drawings);
+  drawingsRef.current = drawings;
+  const toolRef = useRef(tool);
+  toolRef.current = tool;
+  const toolDoneRef = useRef(onToolDone);
+  toolDoneRef.current = onToolDone;
+  const drawStateRef = useRef({ pending: null, mode: null, selected: null, drag: null, block: false });
+  const drawRedrawRef = useRef(null);
+  const drawCleanupRef = useRef(null);
   const liveOverlaysRef = useRef([]);
   const pickRef = useRef(onPickTime);
   pickRef.current = onPickTime;
@@ -11356,6 +11654,177 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
 
     markersRef.current = createSeriesMarkers(series, []);
 
+    // drawings: a points<->pixels mapping for this chart, the primitive that
+    // draws them, and the pointer handling that places and edits them
+    if (drawingsRef.current) {
+      const n0 = bars.length;
+      const tEpoch = (t) => (typeof t === "number" ? t : Date.parse(`${t}T14:30:00Z`) / 1000);
+      const times = bars.map((b) => tEpoch(b.time));
+      const step = { 1: 60, 5: 300, 15: 900, 60: 3600, D: 86400, W: 604800 }[tf] || 60;
+      const tToL = (t) => {
+        if (t <= times[0]) return (t - times[0]) / step;
+        if (t >= times[n0 - 1]) return n0 - 1 + (t - times[n0 - 1]) / step;
+        let lo = 0;
+        let hi = n0 - 1;
+        while (hi - lo > 1) {
+          const mid = (lo + hi) >> 1;
+          if (times[mid] <= t) lo = mid;
+          else hi = mid;
+        }
+        return lo + (t - times[lo]) / (times[hi] - times[lo]);
+      };
+      const lToT = (l) => {
+        if (l <= 0) return times[0] + l * step;
+        if (l >= n0 - 1) return times[n0 - 1] + (l - (n0 - 1)) * step;
+        const i = Math.floor(l);
+        return times[i] + (l - i) * (times[i + 1] - times[i]);
+      };
+      const ts = chart.timeScale();
+      const conv = { x: (t) => ts.logicalToCoordinate(tToL(t)), y: (p) => series.priceToCoordinate(p) };
+      const toPt = (x, y) => {
+        const l = ts.coordinateToLogical(x);
+        const p = series.coordinateToPrice(y);
+        return l == null || p == null ? null : { t: Math.round(lToT(l)), p: Math.round(p * 100) / 100 };
+      };
+      const st = drawStateRef.current;
+      const shown = () => {
+        const list = drawingsRef.current?.list || [];
+        const dr = st.drag?.draft;
+        return dr ? list.map((d) => (d.id === dr.id ? dr : d)) : list;
+      };
+      const prim = thDrawingsPrimitive(() => ({ list: shown(), pending: st.pending, selected: st.selected, conv }));
+      series.attachPrimitive(prim);
+      drawRedrawRef.current = () => prim.redraw();
+      const local = (e) => {
+        const r = box.getBoundingClientRect();
+        return { x: e.clientX - r.left, y: e.clientY - r.top };
+      };
+      const inPane = ({ x, y }) => x >= 0 && y >= 0 && x < ts.width() && y < (chart.panes()[0]?.getHeight() ?? height);
+      const stop = (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        st.block = true;
+      };
+      const commit = () => {
+        const d = st.pending;
+        st.pending = null;
+        st.mode = null;
+        drawingsRef.current?.save({ id: d.id, kind: d.kind, pts: d.pts });
+        st.selected = d.id;
+        toolDoneRef.current?.();
+        prim.redraw();
+      };
+      const onDown = (e) => {
+        if (e.button !== 0 || !drawingsRef.current) return;
+        const at = local(e);
+        if (!inPane(at)) return;
+        const pt = toPt(at.x, at.y);
+        if (!pt) return;
+        const tool = toolRef.current;
+        if (tool !== "cursor") {
+          stop(e);
+          box.setPointerCapture?.(e.pointerId);
+          if (st.pending && st.mode === "click2") {
+            st.pending.pts = drawPlace(st.pending.kind, st.pending.pts, pt);
+            return commit();
+          }
+          st.pending = { id: crypto.randomUUID(), kind: tool, pts: drawInit(tool, pt) };
+          st.mode = tool === "brush" ? "brush" : "place";
+          st.down = at;
+          return prim.redraw();
+        }
+        const list = drawingsRef.current.list;
+        const sel = list.find((d) => d.id === st.selected);
+        const sxy = sel && drawPx(sel, conv);
+        const h = sxy && drawHandles(sel, sxy).find(([, hx, hy]) => Math.hypot(hx - at.x, hy - at.y) < 8);
+        if (h) {
+          stop(e);
+          box.setPointerCapture?.(e.pointerId);
+          st.drag = { base: sel, handle: h[0] };
+          return;
+        }
+        const hit = [...list].reverse().find((d) => {
+          const xy = drawPx(d, conv);
+          return xy && drawHit(d, xy, at.x, at.y, box.clientWidth);
+        });
+        if (hit) {
+          stop(e);
+          box.setPointerCapture?.(e.pointerId);
+          st.selected = hit.id;
+          st.drag = { base: hit, handle: null, from: { l: ts.coordinateToLogical(at.x), p: pt.p } };
+          return prim.redraw();
+        }
+        if (st.selected) {
+          st.selected = null;
+          prim.redraw();
+        }
+      };
+      const onMove = (e) => {
+        if (!st.pending && !st.drag) return;
+        const at = local(e);
+        const pt = toPt(at.x, at.y);
+        if (!pt) return;
+        if (st.pending) {
+          const p_ = st.pending;
+          if (p_.kind === "brush") {
+            const last = p_.pts[p_.pts.length - 1];
+            const lx = conv.x(last.t);
+            const ly = conv.y(last.p);
+            if (lx == null || ly == null || Math.hypot(lx - at.x, ly - at.y) > 2) p_.pts = [...p_.pts, pt];
+          } else p_.pts = drawPlace(p_.kind, p_.pts, pt);
+          return prim.redraw();
+        }
+        const b = st.drag.base;
+        let pts;
+        if (st.drag.handle != null) pts = drawHandle(b.kind, b.pts, st.drag.handle, pt);
+        else {
+          const dl = ts.coordinateToLogical(at.x) - st.drag.from.l;
+          const dp = pt.p - st.drag.from.p;
+          pts = b.pts.map((q) => ({ t: Math.round(lToT(tToL(q.t) + dl)), p: Math.round((q.p + dp) * 100) / 100 }));
+        }
+        st.drag.draft = { ...b, pts };
+        prim.redraw();
+      };
+      const onUp = (e) => {
+        st.block = false;
+        if (st.pending) {
+          const p_ = st.pending;
+          if (p_.kind === "brush") {
+            if (p_.pts.length > 1) return commit();
+            st.pending = null;
+            return prim.redraw();
+          }
+          if (st.mode === "place") {
+            const at = local(e);
+            if (Math.hypot(at.x - st.down.x, at.y - st.down.y) > 5) return commit();
+            st.mode = "click2"; // a click, not a drag: the next click places the second point
+          }
+          return;
+        }
+        if (st.drag) {
+          if (st.drag.draft) drawingsRef.current?.save(st.drag.draft);
+          st.drag = null;
+          prim.redraw();
+        }
+      };
+      // the chart listens to mouse/touch events: keep it from panning while a
+      // drawing is being placed or dragged
+      const block = (e) => st.block && e.stopPropagation();
+      box.addEventListener("pointerdown", onDown, true);
+      box.addEventListener("mousedown", block, true);
+      box.addEventListener("touchstart", block, true);
+      box.addEventListener("pointermove", onMove);
+      box.addEventListener("pointerup", onUp);
+      drawCleanupRef.current = () => {
+        box.removeEventListener("pointerdown", onDown, true);
+        box.removeEventListener("mousedown", block, true);
+        box.removeEventListener("touchstart", block, true);
+        box.removeEventListener("pointermove", onMove);
+        box.removeEventListener("pointerup", onUp);
+        drawRedrawRef.current = null;
+      };
+    }
+
     // the scan's fixed profile levels and gaps (always on; data set below)
     const pv = thProfileLevelsPrimitive();
     series.attachPrimitive(pv);
@@ -11394,6 +11863,8 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       chart.unsubscribeCrosshairMove(onMove);
       chart.unsubscribeClick(onClick);
       if (vpRange) chart.timeScale().unsubscribeVisibleLogicalRangeChange(vpRange);
+      drawCleanupRef.current?.();
+      drawCleanupRef.current = null;
       viewRef.current = { id: viewId, n, range: chart.timeScale().getVisibleLogicalRange() };
       seriesRef.current = null;
       volRef.current = null;
@@ -11426,6 +11897,44 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
     });
     if (cutRef.current == null) liveOverlaysRef.current.forEach((fn) => fn(lastBar, lastVol?.value));
   }, [lastSig]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // drawings loaded or changed elsewhere: redraw
+  useEffect(() => {
+    drawRedrawRef.current?.();
+  }, [drawings?.list]);
+  // switching tools drops a half-placed drawing; the cursor shows the mode
+  useEffect(() => {
+    const st = drawStateRef.current;
+    if (st.pending) {
+      st.pending = null;
+      st.mode = null;
+      drawRedrawRef.current?.();
+    }
+    if (boxRef.current) boxRef.current.style.cursor = tool === "cursor" ? "" : "crosshair";
+  }, [tool]);
+  // Escape lets go (and back to the pointer); Delete removes the selection
+  useEffect(() => {
+    if (!drawings) return;
+    const onKey = (e) => {
+      const el = e.target;
+      if (el?.closest?.("input, textarea, select, [contenteditable=true]")) return;
+      const st = drawStateRef.current;
+      if (e.key === "Escape") {
+        st.pending = null;
+        st.mode = null;
+        st.selected = null;
+        toolDoneRef.current?.();
+        drawRedrawRef.current?.();
+      } else if ((e.key === "Delete" || e.key === "Backspace") && st.selected) {
+        e.preventDefault();
+        drawingsRef.current?.remove(st.selected);
+        st.selected = null;
+        drawRedrawRef.current?.();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [!!drawings]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     pvRef.current?.set(snap?.volume_profile || null);
@@ -12140,6 +12649,8 @@ function SmaugChart({
   const [menu, setMenu] = useState(false);
   // today's chart (no focus day) runs live; a reviewed day is history
   const live = useLiveBars(ticker, !focusDate && !!storedBars);
+  const drawings = useDrawings(ticker);
+  const [tool, setTool] = useState("cursor");
   // autoscale on (fit every candle) or off (fixed candle width and price span),
   // remembered across charts and visits
   const [autoScale, setAutoScale] = useState(() => {
@@ -12298,6 +12809,9 @@ function SmaugChart({
           Loading bars…
         </div>
       ) : (
+        <div style={{ display: "flex" }}>
+        <DrawToolbar tool={tool} setTool={setTool} />
+        <div style={{ flex: 1, minWidth: 0 }}>
         <ThLevelsChart
           ticker={ticker}
           chartBars={chartBars}
@@ -12315,7 +12829,12 @@ function SmaugChart({
           markers={markers}
           onPickTime={replay.cut == null ? null : (t) => t <= replay.cut && replay.jump(t)}
           fixed={!autoScale}
+          drawings={drawings}
+          tool={tool}
+          onToolDone={() => setTool("cursor")}
         />
+        </div>
+        </div>
       )}
     </div>
   );
