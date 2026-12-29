@@ -9408,7 +9408,7 @@ function cleanPrints(rows) {
     return v[v.length >> 1];
   };
   return rows.map((b, i) => {
-    if (b[6] === LIVE_ROW) return b; // real IEX trades, and the live edge has no right-hand neighbours
+    if (b[6] === LIVE_IEX || b[6] === LIVE_SIP) return b; // real trades, and the live edge has no right-hand neighbours
     const win = rows.slice(Math.max(0, i - 5), Math.min(n, i + 6)).filter((_, k, arr) => arr[k] !== b);
     const ref = med(win.map((r) => r[4]));
     const range = med(win.map((r) => r[2] - r[3]));
@@ -10684,6 +10684,8 @@ const TH_CHART = {
   down: "#f23645",
   volUp: "rgba(8, 153, 129, 0.35)",
   volDown: "rgba(242, 54, 69, 0.35)",
+  volUpIex: "rgba(8, 153, 129, 0.12)",
+  volDownIex: "rgba(242, 54, 69, 0.12)",
   support: "#22ab94",
   resist: "#f7525f",
   extShade: "rgba(41, 98, 255, 0.07)", // pre/post-market background band
@@ -10738,6 +10740,10 @@ const RV_TIMEFRAMES = TH_TIMEFRAMES;
 const thEt = (sec, opts) => new Date(sec * 1000).toLocaleString("en-US", { timeZone: "America/New_York", ...opts });
 
 const TH_PANE_HEIGHT = 130;
+// fixed scale (autoscale off): candle width in px, and the price axis as a
+// fraction of price either side of the middle of what's in view
+const TH_FIXED_SPACING = 8;
+const TH_FIXED_PCT = { 1: 0.004, 5: 0.008, 15: 0.012, 60: 0.025, D: 0.08, W: 0.2 };
 const TH_PANE_INDS = new Set(["rsi", "macd"]);
 // Wilder's RSI, as TradingView computes it; null until it has `n` changes
 function thRsi(closes, n = 14) {
@@ -10927,6 +10933,43 @@ function thVolumeProfilePrimitive() {
 // The morning scan's volume-profile levels on the chart: dotted lines tagged
 // dPOC/cVAL/... at the left edge, and each low-volume gap as a faint band.
 // Fixed per day, unlike the visible-range VRVP, so they can be part of a plan.
+// Pre/post-market shading: one solid band per stretch of extended-hours bars,
+// drawn behind everything. (A histogram per bar left gaps between bars, which
+// read as vertical stripes.) `spans` is [[firstTime, lastTime], ...]; `cut()`
+// is the replay cutoff, past which nothing is shaded.
+function thSessionShadePrimitive(spans, cut) {
+  let chart = null;
+  const renderer = {
+    draw(target) {
+      if (!chart) return;
+      const ts = chart.timeScale();
+      const half = ts.options().barSpacing / 2;
+      const c = cut();
+      target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+        ctx.fillStyle = TH_CHART.extShade;
+        for (const [a, b] of spans) {
+          if (c != null && a > c) continue;
+          const x1 = ts.timeToCoordinate(a);
+          const x2 = ts.timeToCoordinate(c != null && b > c ? c : b);
+          if (x1 == null || x2 == null) continue;
+          ctx.fillRect(x1 - half, 0, x2 - x1 + 2 * half, mediaSize.height);
+        }
+      });
+    },
+  };
+  const view = { renderer: () => renderer, zOrder: () => "bottom" };
+  return {
+    attached(p) {
+      chart = p.chart;
+    },
+    detached() {
+      chart = null;
+    },
+    paneViews: () => [view],
+    updateAllViews() {},
+  };
+}
+
 function thProfileLevelsPrimitive() {
   let data = null;
   let series = null;
@@ -11001,8 +11044,9 @@ function thProfileLevelsPrimitive() {
 const replayEnd = (t) => (typeof t === "number" ? t : Date.parse(`${t}T21:00:00Z`) / 1000);
 const replayKeep = (cut) => (d) => cut == null || replayEnd(d.time) <= cut;
 
-function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, height = TH_CHART_HEIGHT, aiLabels = false, aiBold = false, view = null, indicators = [], replayCut = null, markers = [], onPickTime = null }) {
+function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, height = TH_CHART_HEIGHT, aiLabels = false, aiBold = false, view = null, indicators = [], replayCut = null, markers = [], onPickTime = null, fixed = false }) {
   const boxRef = useRef(null);
+  const liveOverlaysRef = useRef([]);
   const pickRef = useRef(onPickTime);
   pickRef.current = onPickTime;
   const markersRef = useRef(null);
@@ -11027,14 +11071,16 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
   const raw = (src || []).filter((b) => b && b[1] != null && b[2] != null && b[3] != null && b[4] != null);
   const rows = intraday ? cleanPrints(raw) : raw;
   const bars = rows.map((b) => ({ time: b[0], open: b[1], high: b[2], low: b[3], close: b[4] }));
+  // IEX stand-in bars carry a sliver of the real volume: drawn faint, so the
+  // drop where they take over from full-market bars doesn't read as a lull
   const vols = rows.map((b) => ({
     time: b[0],
     value: b[5] ?? 0,
-    color: b[4] >= b[1] ? TH_CHART.volUp : TH_CHART.volDown,
+    color: b[6] === LIVE_IEX ? (b[4] >= b[1] ? TH_CHART.volUpIex : TH_CHART.volDownIex) : b[4] >= b[1] ? TH_CHART.volUp : TH_CHART.volDown,
   }));
   const hasVol = vols.some((v) => v.value > 0);
   const paneInds = indicators.filter((k) => TH_PANE_INDS.has(k));
-  const key = `${ticker}|${tf}|${bars.length}|${bars[bars.length - 1]?.time}|${focusDate || ""}|${height}|${indicators.join(",")}`;
+  const key = `${ticker}|${tf}|${bars.length}|${bars[bars.length - 1]?.time}|${focusDate || ""}|${height}|${indicators.join(",")}|${fixed}`;
   const shownBars = replayCut == null ? bars : bars.filter(replayKeep(replayCut));
   const last = shownBars[shownBars.length - 1];
 
@@ -11095,23 +11141,22 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       return s_;
     };
     chartRef.current = chart;
-    // pre/post-market shading, like TradingView: a full-height histogram on
-    // its own hidden scale, added first so it sits behind the candles
+    // pre/post-market spans for the shading band (attached to the candles below)
+    const extSpans = [];
     if (intraday) {
       const hm = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-      const ext = bars.map((b) => {
+      let open = null;
+      bars.forEach((b, j) => {
         const [h, m] = hm.format(new Date(b.time * 1000)).split(":").map(Number);
         const mins = h * 60 + m;
-        return { time: b.time, value: 1, color: mins < 570 || mins >= 960 ? TH_CHART.extShade : "rgba(0,0,0,0)" };
+        const ext = mins < 570 || mins >= 960;
+        if (ext && !open) open = [b.time, b.time];
+        else if (ext) open[1] = b.time;
+        if (open && (!ext || j === bars.length - 1)) {
+          extSpans.push(open);
+          open = null;
+        }
       });
-      const shade = chart.addSeries(HistogramSeries, {
-        priceScaleId: "ext",
-        lastValueVisible: false,
-        priceLineVisible: false,
-        base: 0,
-      });
-      chart.priceScale("ext").applyOptions({ scaleMargins: { top: 0, bottom: 0 }, visible: false });
-      shade.setData(ext);
     }
     const series = chart.addSeries(CandlestickSeries, {
       upColor: TH_CHART.up,
@@ -11122,6 +11167,21 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       wickDownColor: TH_CHART.down,
     });
     series.setData(bars);
+    if (extSpans.length) series.attachPrimitive(thSessionShadePrimitive(extSpans, () => cutRef.current));
+    // fixed scale: the price axis spans a set % of price around what's in view
+    // (the overlays don't stretch it), instead of fitting every wick
+    if (fixed) {
+      const pct = TH_FIXED_PCT[tf] ?? 0.01;
+      series.applyOptions({
+        autoscaleInfoProvider: (original) => {
+          const r = original();
+          if (!r?.priceRange) return r;
+          const { minValue: lo, maxValue: hi } = r.priceRange;
+          const mid = (lo + hi) / 2;
+          return { ...r, priceRange: { minValue: mid * (1 - pct), maxValue: mid * (1 + pct) } };
+        },
+      });
+    }
     if (hasVol) {
       const vol = chart.addSeries(HistogramSeries, {
         priceFormat: { type: "volume" },
@@ -11135,23 +11195,48 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
     }
     // overlays on the price pane: EMA 9/21 and session VWAP (intraday only)
     const closes = bars.map((b) => b.close);
-    const overlay = (color, data) =>
-      chart
-        .addSeries(LineSeries, { color, lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false })
-        .setData(data);
+    const overlay = (color, data) => {
+      const s_ = chart.addSeries(LineSeries, {
+        color,
+        lineWidth: 1.5,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+        ...(fixed ? { autoscaleInfoProvider: () => null } : {}),
+      });
+      s_.setData(data);
+      return s_;
+    };
+    // live: each overlay registers how to recompute its last point from the
+    // forming candle, so it moves with the candle instead of waiting for the
+    // minute to close (see the lastSig effect)
+    liveOverlaysRef.current = [];
     if (indicators.includes("ema")) {
       // both lines take the trend's color: green while the 9 is above the 21, red below.
       // The 21 is drawn dimmer so the two stay distinguishable.
       const e9 = thEma(closes, 9);
       const e21 = thEma(closes, 21);
       const bull = (j) => e9[j] >= e21[j];
-      [[9, e9, TH_CHART.emaBull, TH_CHART.emaBear], [21, e21, TH_CHART.emaBull21, TH_CHART.emaBear21]].forEach(
-        ([len, e, upC, dnC]) =>
-          overlay(
+      const n_ = bars.length;
+      const lines = [[9, e9, TH_CHART.emaBull, TH_CHART.emaBear], [21, e21, TH_CHART.emaBull21, TH_CHART.emaBear21]].map(
+        ([len, e, upC, dnC]) => ({
+          len,
+          e,
+          upC,
+          dnC,
+          s: overlay(
             upC,
             bars.flatMap((b, j) => (j < len - 1 ? [] : [{ time: b.time, value: e[j], color: j < 20 ? upC : bull(j) ? upC : dnC }])),
           ),
+        }),
       );
+      if (n_ >= 22) {
+        liveOverlaysRef.current.push((bar) => {
+          // the EMA through the bar before, plus the forming candle's close
+          const v = lines.map(({ len, e }) => e[n_ - 2] + (2 / (len + 1)) * (bar.close - e[n_ - 2]));
+          lines.forEach(({ s: s_, upC, dnC }, k) => s_.update({ time: bar.time, value: v[k], color: v[0] >= v[1] ? upC : dnC }));
+        });
+      }
     }
     if (indicators.includes("vwap") && intraday) {
       const day = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" });
@@ -11159,19 +11244,29 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       let pv = 0;
       let vv = 0;
       const pts = [];
-      rows.forEach((r) => {
+      let pv0 = 0; // the session's sums before the last bar, for the live update
+      let vv0 = 0;
+      rows.forEach((r, j) => {
         const d = day.format(new Date(r[0] * 1000));
         if (d !== cur) {
           cur = d;
           pv = 0;
           vv = 0;
         }
+        if (j === rows.length - 1) {
+          pv0 = pv;
+          vv0 = vv;
+        }
         const v = r[5] || 0;
         pv += ((r[2] + r[3] + r[4]) / 3) * v;
         vv += v;
         if (vv > 0) pts.push({ time: r[0], value: pv / vv });
       });
-      overlay(TH_CHART.vwap, pts);
+      const vw = overlay(TH_CHART.vwap, pts);
+      liveOverlaysRef.current.push((bar, vol) => {
+        const v = vol || 0;
+        if (vv0 + v > 0) vw.update({ time: bar.time, value: (pv0 + ((bar.high + bar.low + bar.close) / 3) * v) / (vv0 + v) });
+      });
     }
     // indicator panes under the price pane, TradingView-style
     paneInds.forEach((ind, k) => {
@@ -11217,9 +11312,16 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
         : view?.days != null && intraday
         ? bars.findIndex((b) => b.time >= bars[n - 1].time - view.days * 86400)
         : null;
-    const viewId = `${ticker}|${tf}|${focusDate || ""}|${height}`;
+    const viewId = `${ticker}|${tf}|${focusDate || ""}|${height}|${fixed}`;
     const prev = viewRef.current;
-    if (prev?.id === viewId && prev.range) {
+    const following = !prev || prev.id !== viewId || !prev.range || prev.range.to >= prev.n - 1.5;
+    if (fixed && following && !dayIdx.length) {
+      // fixed: set candle width, newest bar a little right of center
+      const ts = chart.timeScale();
+      const w = box.clientWidth;
+      ts.applyOptions({ barSpacing: TH_FIXED_SPACING, rightOffset: Math.round((w * 0.4) / TH_FIXED_SPACING) });
+      ts.scrollToRealTime();
+    } else if (prev?.id === viewId && prev.range) {
       // same chart re-created (a live bar was added): keep the zoom, and keep
       // following the newest bar if it was in view
       const grow = n - prev.n;
@@ -11322,6 +11424,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       if (entry?.[1]?.length && entry[1][entry[1].length - 1].time === pt.time) entry[1] = [...entry[1].slice(0, -1), pt];
       if (cutRef.current == null) s_.update(pt);
     });
+    if (cutRef.current == null) liveOverlaysRef.current.forEach((fn) => fn(lastBar, lastVol?.value));
   }, [lastSig]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -11722,6 +11825,7 @@ const tbBtn = {
 };
 const SLIDE_TF_KEY = "smaug.slides.interval";
 const SLIDE_IND_KEY = "smaug.slides.indicators";
+const CHART_AUTOSCALE_KEY = "smaug.chart.autoscale";
 // [key, name as listed, detail] — overlays first, then the panes
 const SLIDE_INDICATORS = [
   ["ema", "EMA 9/21", "close"],
@@ -11827,8 +11931,10 @@ function useChartPrefs() {
 const LIVE_RTH_MS = 2000;
 const LIVE_PRE_MS = 60000;
 const LIVE_ERR_MS = 15000;
-// tags a merged row as live, so cleanPrints leaves it alone
-const LIVE_ROW = "iex";
+// tags on live rows (index 6): IEX stand-ins vs full-market bars swapped in
+// once 16m old. Both are real trades, so cleanPrints leaves them alone.
+const LIVE_IEX = "iex";
+const LIVE_SIP = "sip";
 const liveHm = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23", weekday: "short" });
 // ET minutes since midnight and weekday of an epoch-seconds time
 const liveEt = (sec) => {
@@ -11885,12 +11991,12 @@ function useLiveBars(ticker, enabled) {
         errors = 0;
         const s = data.session;
         (data.bars || []).forEach((b) => {
-          byTime.set(b[0], b);
+          byTime.set(b[0], [...b.slice(0, 6), LIVE_IEX]);
           since = Math.max(since || 0, b[0] + 60);
         });
-        if (data.forming) byTime.set(data.forming[0], data.forming);
+        if (data.forming) byTime.set(data.forming[0], [...data.forming, LIVE_IEX]);
         if (data.sip) {
-          data.sip.forEach((b) => sipByTime.set(b[0], b));
+          data.sip.forEach((b) => sipByTime.set(b[0], [...b.slice(0, 6), LIVE_SIP]));
           sipSince = data.sip_through;
         }
         if (!s) return publish("off"); // holiday
@@ -11949,7 +12055,8 @@ function mergeLiveBars(base, live) {
         a[3] = Math.min(a[3], r[3]);
         a[4] = r[4];
         a[5] = (a[5] || 0) + (r[5] || 0);
-      } else agg.push([t, r[1], r[2], r[3], r[4], r[5], LIVE_ROW]);
+        if (r[6] === LIVE_IEX) a[6] = LIVE_IEX; // any stand-in minute makes the bucket provisional
+      } else agg.push([t, r[1], r[2], r[3], r[4], r[5], r[6] === LIVE_SIP ? LIVE_SIP : LIVE_IEX]);
     });
     // stored bars win where they exist: IEX trades so little premarket that
     // its bars are sparse dashes next to the scan's. Live takes over from the
@@ -12033,6 +12140,25 @@ function SmaugChart({
   const [menu, setMenu] = useState(false);
   // today's chart (no focus day) runs live; a reviewed day is history
   const live = useLiveBars(ticker, !focusDate && !!storedBars);
+  // autoscale on (fit every candle) or off (fixed candle width and price span),
+  // remembered across charts and visits
+  const [autoScale, setAutoScale] = useState(() => {
+    try {
+      return localStorage.getItem(CHART_AUTOSCALE_KEY) !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const toggleAutoScale = () => {
+    setAutoScale((on) => {
+      try {
+        localStorage.setItem(CHART_AUTOSCALE_KEY, on ? "0" : "1");
+      } catch {
+        // not persisted
+      }
+      return !on;
+    });
+  };
   const chartBars = useMemo(() => mergeLiveBars(storedBars, live.rows), [storedBars, live.rows]);
   const replay = useReplay(chartBars?.[tf], focusDate, `${ticker}|${focusDate || ""}`);
   const { markers: signalMarkers, notes: markerNotes, patterns } = useChartMarkers(ticker, focusDate, inds, chartBars?.["1"] || chartBars?.[tf]);
@@ -12136,6 +12262,22 @@ function SmaugChart({
         <ReplayControls replay={replay} dayPicker={!focusDate} />
         <span style={{ marginLeft: "auto" }} />
         <LiveTag status={live.status} />
+        <button
+          onClick={toggleAutoScale}
+          title={
+            autoScale
+              ? "Autoscale on: the chart fits every candle. Click for a fixed scale (set candle width and price span, newest bar right of center)."
+              : "Fixed scale: set candle width and price span, newest bar right of center. Click to fit every candle again."
+          }
+          style={{
+            ...tbBtn,
+            color: autoScale ? TH_CHART.active : TH_CHART.axis,
+            background: autoScale ? "rgba(41, 98, 255, 0.12)" : "transparent",
+            marginRight: 6,
+          }}
+        >
+          Auto
+        </button>
         {right}
       </div>
       {markerNotes.length > 0 && (
@@ -12172,6 +12314,7 @@ function SmaugChart({
           replayCut={replay.cut}
           markers={markers}
           onPickTime={replay.cut == null ? null : (t) => t <= replay.cut && replay.jump(t)}
+          fixed={!autoScale}
         />
       )}
     </div>
