@@ -235,6 +235,9 @@ charts the trader already uses. Conventions:
 - The visible-range profile's POC line is 1px and muted (`vpPocLine`); the
   legend value keeps the full orange.
 - Candles sit under indicator lines and levels, as in TradingView.
+- Today's chart puts the newest bar about 60% across, with open space to its
+  right, in Auto as in the fixed scale (TradingView-style). A past day fills
+  the width.
 - Once the trader scrolls, zooms or drags the price axis, the view is theirs:
   new live candles (which re-create the chart) restore it instead of snapping
   back, and a "↺ Reset" button appears beside Auto to return to the mode's
