@@ -239,8 +239,10 @@ charts the trader already uses. Conventions:
   saved per ticker in `chart_drawings`, each with its own `style.color`,
   default soft white. The swatch sets the colour for new drawings and
   recolours a selected one (long/short stay green/red). The trash deletes the
-  selection, or with nothing selected, every drawing on the ticker on a second
-  click (no browser confirm dialog).
+  selection, or with nothing selected, every drawing on the ticker after an
+  in-page "Delete N drawings?" (never `window.confirm`, which stops the page).
+- Selected toggles (timeframe, tools, Auto, indicators) are soft white on a
+  faint white wash (`TH_CHART.sel`/`selBg`), not blue: the blue was harsh.
 - Timeframe and indicators are remembered and shared across pages
   (`useChartPrefs`). Starting windows: 52 weekly bars, 75 daily, a week on 1h.
 - Intraday bars go through `cleanPrints()`, which clamps bad after-hours
