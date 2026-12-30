@@ -11056,7 +11056,11 @@ const DRAW_TOOLS = [
   ["short", "Short position", "M4 12h16M4 4h16v8H4zM4 12h16v8H4z"],
   ["brush", "Freehand", "M4 18c3-6 5 2 8-4s5-4 8-8"],
 ];
-const DRAW_COLOR = "#5b8cff";
+// drawing colours; a drawing stores its own in style.color (older ones have
+// none and take the default)
+const DRAW_COLORS = ["#e0e3eb", "#5b8cff", "#f5c542", "#ff9800", "#26a69a", "#ef5350", "#b388ff"];
+const DRAW_COLOR = DRAW_COLORS[0]; // soft white
+const drawColor = (d) => d?.style?.color || DRAW_COLOR;
 const DRAW_R = 3; // long/short default: target 3R from entry, the 1:3 the trader grades by
 
 // default points for a new drawing from its first point, and how the drag
@@ -11148,8 +11152,9 @@ function thDrawingsPrimitive(state) {
         for (const d of pending ? [...list, pending] : list) {
           const xy = drawPx(d, conv);
           if (!xy) continue;
-          ctx.strokeStyle = DRAW_COLOR;
-          ctx.fillStyle = DRAW_COLOR;
+          const col = drawColor(d);
+          ctx.strokeStyle = col;
+          ctx.fillStyle = col;
           ctx.lineWidth = 1.5;
           ctx.setLineDash([]);
           ctx.beginPath();
@@ -11172,7 +11177,7 @@ function thDrawingsPrimitive(state) {
             const y = Math.min(xy[0].y, xy[1].y);
             const rw = Math.abs(xy[1].x - xy[0].x);
             const rh = Math.abs(xy[1].y - xy[0].y);
-            ctx.fillStyle = "rgba(91, 140, 255, 0.12)";
+            ctx.fillStyle = `${col}1f`; // ~12% fill
             ctx.fillRect(x, y, rw, rh);
             ctx.strokeRect(x + 0.5, y + 0.5, rw, rh);
           } else {
@@ -11208,7 +11213,7 @@ function thDrawingsPrimitive(state) {
             for (const [, hx, hy] of drawHandles(d, xy)) {
               ctx.beginPath();
               ctx.fillStyle = TH_CHART.bg;
-              ctx.strokeStyle = DRAW_COLOR;
+              ctx.strokeStyle = col;
               ctx.lineWidth = 1.5;
               ctx.arc(hx, hy, 4.5, 0, Math.PI * 2);
               ctx.fill();
@@ -11245,7 +11250,7 @@ function useDrawings(ticker) {
     let gone = false;
     supabase
       .from("chart_drawings")
-      .select("id,kind,pts")
+      .select("id,kind,pts,style")
       .eq("ticker", ticker)
       .order("created_at")
       .then(({ data, error }) => {
@@ -11260,7 +11265,7 @@ function useDrawings(ticker) {
     setList((l) => (l.some((x) => x.id === d.id) ? l.map((x) => (x.id === d.id ? d : x)) : [...l, d]));
     supabase
       .from("chart_drawings")
-      .upsert({ id: d.id, ticker, kind: d.kind, pts: d.pts, updated_at: new Date().toISOString() })
+      .upsert({ id: d.id, ticker, kind: d.kind, pts: d.pts, style: d.style || {}, updated_at: new Date().toISOString() })
       .then(({ error }) => error && console.warn("drawing save:", error.message));
   };
   const remove = (id) => {
@@ -11271,10 +11276,61 @@ function useDrawings(ticker) {
       .eq("id", id)
       .then(({ error }) => error && console.warn("drawing delete:", error.message));
   };
-  return { list, save, remove };
+  const removeAll = () => {
+    setList([]);
+    supabase
+      .from("chart_drawings")
+      .delete()
+      .eq("ticker", ticker)
+      .then(({ error }) => error && console.warn("drawing delete:", error.message));
+  };
+  // the colour new drawings get, remembered across charts
+  const [color, setColorState] = useState(() => localStorage.getItem("smaug.draw.color") || DRAW_COLOR);
+  const setColor = (c) => {
+    setColorState(c);
+    localStorage.setItem("smaug.draw.color", c);
+  };
+  // the selected drawing's id, mirrored here from the chart so the toolbar can
+  // recolour or delete it
+  const [selected, setSelected] = useState(null);
+  return { list, save, remove, removeAll, color, setColor, selected, setSelected };
 }
 
-function DrawToolbar({ tool, setTool }) {
+function DrawToolbar({ tool, setTool, drawings }) {
+  const [picking, setPicking] = useState(false);
+  // trash with nothing selected clears the ticker, but only on a second click
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const t = setTimeout(() => setArmed(false), 3000);
+    return () => clearTimeout(t);
+  }, [armed]);
+  const sel = drawings.list.find((d) => d.id === drawings.selected);
+  const shownColor = sel ? drawColor(sel) : drawings.color;
+  const recolorable = sel && sel.kind !== "long" && sel.kind !== "short";
+  const pick = (c) => {
+    drawings.setColor(c);
+    if (recolorable) drawings.save({ ...sel, style: { ...(sel.style || {}), color: c } });
+    setPicking(false);
+  };
+  const trash = () => {
+    if (sel) return drawings.remove(sel.id);
+    if (!drawings.list.length) return;
+    if (!armed) return setArmed(true);
+    setArmed(false);
+    drawings.removeAll();
+  };
+  const btn = {
+    width: 30,
+    height: 30,
+    display: "grid",
+    placeItems: "center",
+    border: "none",
+    borderRadius: 4,
+    cursor: "pointer",
+    background: "transparent",
+    color: TH_CHART.text,
+  };
   return (
     <div
       style={{
@@ -11322,6 +11378,70 @@ function DrawToolbar({ tool, setTool }) {
           </button>
         );
       })}
+      <div style={{ width: 22, borderTop: `1px solid ${TH_CHART.edge}`, margin: "4px 0" }} />
+      <div style={{ position: "relative" }}>
+        <button
+          title={sel ? "Colour of the selected drawing" : "Colour for new drawings"}
+          onClick={() => setPicking((v) => !v)}
+          style={btn}
+        >
+          <span style={{ width: 14, height: 14, borderRadius: 3, background: shownColor, boxShadow: "0 0 0 1px rgba(255,255,255,0.25)" }} />
+        </button>
+        {picking && (
+          <div
+            style={{
+              position: "absolute",
+              left: 34,
+              top: 0,
+              zIndex: 5,
+              display: "flex",
+              gap: 6,
+              padding: 6,
+              background: "#1e222d",
+              border: `1px solid ${TH_CHART.edge}`,
+              borderRadius: 6,
+              boxShadow: "0 4px 12px rgba(0,0,0,0.4)",
+            }}
+          >
+            {DRAW_COLORS.map((c) => (
+              <button
+                key={c}
+                title={c}
+                onClick={() => pick(c)}
+                style={{
+                  width: 18,
+                  height: 18,
+                  borderRadius: 3,
+                  border: "none",
+                  cursor: "pointer",
+                  background: c,
+                  boxShadow: c === shownColor ? "0 0 0 2px #fff" : "0 0 0 1px rgba(255,255,255,0.2)",
+                }}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+      <button
+        title={
+          sel
+            ? "Delete the selected drawing (Del)"
+            : armed
+              ? `Click again to delete all ${drawings.list.length} drawings on this ticker`
+              : "Delete all drawings on this ticker (click twice)"
+        }
+        onClick={trash}
+        style={{
+          ...btn,
+          color: armed ? TH_CHART.down : TH_CHART.text,
+          background: armed ? "rgba(242, 54, 69, 0.15)" : "transparent",
+          opacity: sel || drawings.list.length ? 1 : 0.35,
+        }}
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" />
+        </svg>
+      </button>
     </div>
   );
 }
@@ -11342,7 +11462,25 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
   toolRef.current = tool;
   const toolDoneRef = useRef(onToolDone);
   toolDoneRef.current = onToolDone;
-  const drawStateRef = useRef({ pending: null, mode: null, selected: null, drag: null, block: false });
+  const drawStateRef = useRef(null);
+  if (!drawStateRef.current) {
+    // `selected` is reported to the toolbar (via the drawings hook) whenever it changes
+    let sel = null;
+    drawStateRef.current = {
+      pending: null,
+      mode: null,
+      drag: null,
+      block: false,
+      get selected() {
+        return sel;
+      },
+      set selected(v) {
+        if (v === sel) return;
+        sel = v;
+        drawingsRef.current?.setSelected(v);
+      },
+    };
+  }
   const drawRedrawRef = useRef(null);
   const drawCleanupRef = useRef(null);
   const liveOverlaysRef = useRef([]);
@@ -11724,7 +11862,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
         const d = st.pending;
         st.pending = null;
         st.mode = null;
-        drawingsRef.current?.save({ id: d.id, kind: d.kind, pts: d.pts });
+        drawingsRef.current?.save({ id: d.id, kind: d.kind, pts: d.pts, style: d.style });
         st.selected = d.id;
         toolDoneRef.current?.();
         prim.redraw();
@@ -11743,7 +11881,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
             st.pending.pts = drawPlace(st.pending.kind, st.pending.pts, pt);
             return commit();
           }
-          st.pending = { id: crypto.randomUUID(), kind: tool, pts: drawInit(tool, pt) };
+          st.pending = { id: crypto.randomUUID(), kind: tool, pts: drawInit(tool, pt), style: { color: drawingsRef.current.color } };
           st.mode = tool === "brush" ? "brush" : "place";
           st.down = at;
           return prim.redraw();
@@ -11916,6 +12054,8 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
 
   // drawings loaded or changed elsewhere: redraw
   useEffect(() => {
+    const st = drawStateRef.current;
+    if (st.selected && !drawings?.list.some((d) => d.id === st.selected)) st.selected = null;
     drawRedrawRef.current?.();
   }, [drawings?.list]);
   // switching tools drops a half-placed drawing; the cursor shows the mode
@@ -12825,7 +12965,7 @@ function SmaugChart({
         </div>
       ) : (
         <div style={{ display: "flex" }}>
-        <DrawToolbar tool={tool} setTool={setTool} />
+        <DrawToolbar tool={tool} setTool={setTool} drawings={drawings} />
         <div style={{ flex: 1, minWidth: 0 }}>
         <ThLevelsChart
           ticker={ticker}
