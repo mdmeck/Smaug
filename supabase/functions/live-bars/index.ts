@@ -1,18 +1,26 @@
-// live-bars: real-time 1m candles for the webapp's charts, from Alpaca's free
-// IEX feed, while the trader has a chart open.
+// live-bars: real-time 1m candles for the webapp's charts while the trader has
+// a chart open.
 //
-// IEX is a few % of consolidated volume, so these are stand-in candles: prices
-// track the full market closely, volume does not. The stored chart bars
-// (watchlist_charts, refreshed after the close) replace them. Nothing here is
-// written to the database; the browser keeps them in memory.
+// Completed minutes come from Yahoo's chart endpoint, which is full-market
+// (every exchange's trades and volume) and about a second behind. It is
+// unofficial: no key, no published limit (third parties estimate ~2,000
+// requests/hour per IP), and it can throttle or change without notice. So any
+// Yahoo failure falls back to Alpaca's free IEX feed (a few % of the market's
+// trades: stand-in candles) for 5 minutes, then Yahoo is tried again. Nothing
+// here is written to the database; the browser keeps the bars in memory.
 //
 // GET ?symbol=SPY&since=<epoch s>
 //   session  today's schedule from Alpaca's calendar (epoch s: pre, open,
 //            close), or null on a market holiday / weekend
-//   bars     completed 1m bars with t >= since (default: today's premarket
-//            start), [t, o, h, l, c, v]; only fetched once a minute has closed
-//            since `since`, so most polls cost one Alpaca call
-//   forming  the current minute built from IEX trades so far, or null
+//   feed     "yahoo" when `full` came from Yahoo, "iex" when it fell back
+//   full     Yahoo's completed 1m bars from 2 minutes before `since`,
+//            [t, o, h, l, c, v]
+//   bars     with feed "iex": IEX's completed 1m bars with t >= since (default:
+//            today's premarket start); only fetched once a minute has closed
+//            since `since`
+//   forming  the current minute built from IEX trades so far, its close moved
+//            to Yahoo's latest price when there is one (Yahoo doesn't give the
+//            forming minute's OHLC), or null
 //   sip      with &sip_since=<epoch s>: full-market (SIP) 1m bars from then up
 //            to sip_through. The free plan withholds SIP's latest 15 minutes,
 //            so the browser shows IEX only for the newest ~16 bars and swaps
@@ -103,6 +111,35 @@ async function paged(url: string, key: "bars" | "trades") {
 }
 
 const iso = (sec: number) => new Date(sec * 1000).toISOString();
+const px = (v: number) => Math.round(v * 10000) / 10000; // Yahoo sends float noise
+
+// Yahoo is skipped for 5 minutes after a failure (throttled, blocked, changed)
+let yahooPausedUntil = 0;
+// completed full-market minutes from `since`, plus the latest price
+// (the last two minutes are re-read every poll: Yahoo can still be counting a
+// minute's late prints just after it closes)
+async function yahoo(sym: string, since: number, minute: number) {
+  const from = Math.min(since, minute) - 120;
+  const r = await fetch(
+    `https://query1.finance.yahoo.com/v8/finance/chart/${sym}?interval=1m&includePrePost=true&period1=${from}&period2=${minute + 120}`,
+    { headers: { "User-Agent": "Mozilla/5.0" } },
+  );
+  if (!r.ok) throw new Error(`Yahoo ${r.status}`);
+  const res = (await r.json())?.chart?.result?.[0];
+  const ts: number[] | undefined = res?.timestamp;
+  const q = res?.indicators?.quote?.[0];
+  if (!res || !q) throw new Error("Yahoo: unexpected response");
+  const full: number[][] = [];
+  let last: number | null = null;
+  (ts ?? []).forEach((t, i) => {
+    const c = q.close?.[i];
+    if (c == null) return; // a minute with no trades, or the forming one
+    if (t >= minute) last = px(c); // Yahoo's newest point: the latest trade
+    else if (t % 60 === 0 && t >= from && q.open[i] != null)
+      full.push([t, px(q.open[i]), px(q.high[i]), px(q.low[i]), px(c), q.volume?.[i] ?? 0]);
+  });
+  return { full, last: last ?? (res.meta?.regularMarketTime >= minute ? px(res.meta.regularMarketPrice) : null) };
+}
 // a failed SIP call isn't retried for 5 minutes, so a plan limit can't double
 // every 2s poll
 let sipPausedUntil = 0;
@@ -121,19 +158,13 @@ async function handle(req: Request, json: (b: unknown, s?: number) => Response) 
   const minute = now - (now % 60);
   const sym = encodeURIComponent(symbol);
 
-  // completed bars, only when a whole minute may have closed since `since`
-  const barsP =
-    minute > since
-      ? paged(
-          `${DATA}/v2/stocks/${sym}/bars?timeframe=1Min&feed=iex&adjustment=split&limit=10000&sort=asc&start=${iso(since)}`,
-          "bars",
-        )
-      : Promise.resolve([]);
   // the forming minute, from its trades (regular + extended hours only)
   const tradesP =
     now < s.close + 60 * 240
       ? paged(`${DATA}/v2/stocks/${sym}/trades?feed=iex&limit=10000&sort=asc&start=${iso(minute)}`, "trades")
       : Promise.resolve([]);
+  tradesP.catch(() => {}); // still rejects in Promise.all below; this only keeps
+  // a failure during the Yahoo wait from counting as unhandled
   // full-market bars old enough for the free plan (16m back, to be safe)
   const sipThrough = minute - 16 * 60;
   const sipParam = Number(url.searchParams.get("sip_since"));
@@ -149,6 +180,26 @@ async function handle(req: Request, json: (b: unknown, s?: number) => Response) 
           return null;
         })
       : Promise.resolve(null);
+  // completed minutes and the latest price from Yahoo, unless it's paused
+  // (the IEX trades and SIP calls above are already in flight)
+  let yh: { full: number[][]; last: number | null } | null = null;
+  if (nowMs > yahooPausedUntil) {
+    try {
+      yh = await yahoo(sym, since, minute);
+    } catch (e) {
+      console.error("yahoo", e);
+      yahooPausedUntil = nowMs + 300_000;
+    }
+  }
+  // IEX's completed bars only as the fallback, and only when a whole minute
+  // may have closed since `since`
+  const barsP =
+    !yh && minute > since
+      ? paged(
+          `${DATA}/v2/stocks/${sym}/bars?timeframe=1Min&feed=iex&adjustment=split&limit=10000&sort=asc&start=${iso(since)}`,
+          "bars",
+        )
+      : Promise.resolve([]);
   const [rawBars, trades, rawSip] = await Promise.all([barsP, tradesP, sipP]);
   const sip = rawSip
     ?.map((b) => [toSec(b.t), b.o, b.h, b.l, b.c, b.v])
@@ -166,7 +217,22 @@ async function handle(req: Request, json: (b: unknown, s?: number) => Response) 
     forming[4] = t.p;
     forming[5] += t.s;
   }
-  return json({ now, session: s, bars, forming, feed: "iex", ...(sip ? { sip, sip_through: sipThrough } : {}) });
+  if (yh?.last != null) {
+    // the full market's latest trade is the truer close
+    if (!forming) forming = [minute, yh.last, yh.last, yh.last, yh.last, 0];
+    forming[2] = Math.max(forming[2], yh.last);
+    forming[3] = Math.min(forming[3], yh.last);
+    forming[4] = yh.last;
+  }
+  return json({
+    now,
+    session: s,
+    feed: yh ? "yahoo" : "iex",
+    full: yh ? yh.full : [],
+    bars,
+    forming,
+    ...(sip ? { sip, sip_through: sipThrough } : {}),
+  });
 }
 
 // A poll every 2s shouldn't wait on the auth server each time: a token that
