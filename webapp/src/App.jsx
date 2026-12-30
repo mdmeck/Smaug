@@ -11569,7 +11569,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
   }));
   const hasVol = indicators.includes("vol") && vols.some((v) => v.value > 0);
   const paneInds = indicators.filter((k) => TH_PANE_INDS.has(k));
-  const key = `${ticker}|${tf}|${bars.length}|${bars[bars.length - 1]?.time}|${focusDate || ""}|${height}|${indicators.join(",")}|${fixed}`;
+  const key = `${ticker}|${tf}|${bars.length}|${bars[bars.length - 1]?.time}|${focusDate || ""}|${height}|${indicators.join(",")}|${fixed}|${resetSeq}`;
   const shownBars = replayCut == null ? bars : bars.filter(replayKeep(replayCut));
   const last = shownBars[shownBars.length - 1];
 
