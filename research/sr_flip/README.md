@@ -27,3 +27,17 @@ Other windows, targets and rules in the report are for description and can't pas
 - Most of those sessions fall inside the sealed holdout (2026-02-25 to 2026-11-10), so for this rule that holdout is no longer unseen.
 
 **Known limits:** SPY shares, not options, so no decay and only a flat allowance for spread. Overlapping signals are all counted, which a single trader couldn't take.
+
+## Results (2026-12-30)
+
+**Fail: no edge.** [Run 52779353599](https://github.com/mdmeck/Smaug/actions/runs/52779353599): 2,011 sessions, 20,745 trades.
+
+| | n | Win % | Avg R | Edge | 95% CI | Floor | Net 0.6 bp | Net 2 bp | Years edge > 0 |
+|---|---|---|---|---|---|---|---|---|---|
+| Rule under test | 20,745 | 27.1 | -0.016 | -0.001 | -0.032 to +0.031 | -0.039 | -0.126 | -0.383 | 3/8 |
+| Shorts | 11,061 | 26.1 | -0.043 | -0.023 | -0.077 to +0.029 | -0.085 | -0.154 | -0.411 | 3/8 |
+| Longs | 9,684 | 28.2 | +0.016 | +0.025 | -0.033 to +0.083 | -0.046 | -0.094 | -0.350 | 5/8 |
+
+- Both pass rules failed. The +0.066R on the 100 stored sessions didn't carry over.
+- Described only: windows of 15 and 60 bars, a 2R target, support without prior resistance, OR15 retests and OR15 breakouts all landed between -0.015R and +0.006R of edge. Their intervals all include zero.
+- This tests the coded zones on SPY shares. It doesn't test the trader's own choice among zones, or other symbols.
