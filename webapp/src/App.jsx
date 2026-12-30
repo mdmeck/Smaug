@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef, useMemo, Component, Fragment } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, useSyncExternalStore, Component, Fragment } from "react";
 import { createChart, CandlestickSeries, BaselineSeries, HistogramSeries, LineSeries, createSeriesMarkers } from "lightweight-charts";
 import { supabase } from "./supabaseClient.js";
 
@@ -12665,26 +12665,32 @@ function IndicatorRow({ name, detail, on, onClick }) {
 
 // The chart timeframe and indicators, shared by every chart that doesn't
 // manage its own (remembered across pages and visits).
+// One shared copy for every component on the page. Each used to keep its own,
+// and a stale one could save over a newer choice (Volume kept switching off).
+const chartPrefs = { state: null, subs: new Set() };
+const chartPrefsGet = () => (chartPrefs.state ??= { tf: readSlideTf(), inds: readSlideInd() });
+const chartPrefsSet = (patch) => {
+  chartPrefs.state = { ...chartPrefsGet(), ...patch };
+  try {
+    if (patch.tf) localStorage.setItem(SLIDE_TF_KEY, patch.tf);
+    if (patch.inds) localStorage.setItem(SLIDE_IND_KEY, JSON.stringify(patch.inds));
+  } catch {
+    // not persisted
+  }
+  chartPrefs.subs.forEach((f) => f());
+};
+const chartPrefsSub = (f) => {
+  chartPrefs.subs.add(f);
+  return () => chartPrefs.subs.delete(f);
+};
 function useChartPrefs() {
-  const [tf, setTf] = useState(readSlideTf);
-  const [inds, setInds] = useState(readSlideInd);
-  const pickTf = (v) => {
-    setTf(v);
-    try {
-      localStorage.setItem(SLIDE_TF_KEY, v);
-    } catch {
-      // not persisted
-    }
-  };
-  // toggled on in a fixed order (RSI above MACD), like stacking them in TV
+  const { tf, inds } = useSyncExternalStore(chartPrefsSub, chartPrefsGet);
+  const pickTf = (v) => chartPrefsSet({ tf: v });
+  // toggled on in a fixed order (RSI above MACD), like stacking them in TV;
+  // read at click time, so it's never a stale list
   const toggleInd = (k) => {
-    const next = SLIDE_INDICATORS.map(([x]) => x).filter((x) => (x === k ? !inds.includes(x) : inds.includes(x)));
-    setInds(next);
-    try {
-      localStorage.setItem(SLIDE_IND_KEY, JSON.stringify(next));
-    } catch {
-      // not persisted
-    }
+    const cur = chartPrefsGet().inds;
+    chartPrefsSet({ inds: SLIDE_INDICATORS.map(([x]) => x).filter((x) => (x === k ? !cur.includes(x) : cur.includes(x))) });
   };
   return { tf, pickTf, inds, toggleInd };
 }
