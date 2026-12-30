@@ -10694,6 +10694,8 @@ const TH_CHART = {
   emaBull: "#26a69a",
   emaBear: "#ef5350",
   emaBull21: "rgba(38, 166, 154, 0.5)",
+  ema9: "rgba(91, 140, 255, 0.9)", // one colour, so trend flips don't add noise
+  ema21: "rgba(91, 140, 255, 0.4)",
   emaBear21: "rgba(239, 83, 80, 0.5)",
   vwap: "#e040fb",
   // volume profile, TradingView's VRVP colors: up/down volume, value area brighter
@@ -11396,7 +11398,8 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
         attributionLogo: false,
         panes: { separatorColor: TH_CHART.edge, separatorHoverColor: "rgba(41, 98, 255, 0.25)" },
       },
-      grid: { vertLines: { color: TH_CHART.grid }, horzLines: { color: TH_CHART.grid } },
+      // no grid: the level lines are the horizontal reference
+      grid: { vertLines: { visible: false }, horzLines: { visible: false } },
       rightPriceScale: { borderColor: TH_CHART.edge, scaleMargins: { top: 0.08, bottom: hasVol ? 0.22 : 0.08 } },
       timeScale: {
         borderColor: TH_CHART.edge,
@@ -11463,6 +11466,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       borderDownColor: TH_CHART.down,
       wickUpColor: TH_CHART.up,
       wickDownColor: TH_CHART.down,
+      priceLineVisible: false, // the last price shows on the axis label only
     });
     series.setData(bars);
     if (extSpans.length) series.attachPrimitive(thSessionShadePrimitive(extSpans, () => cutRef.current));
@@ -11496,7 +11500,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
     const overlay = (color, data) => {
       const s_ = chart.addSeries(LineSeries, {
         color,
-        lineWidth: 1.5,
+        lineWidth: 1,
         priceLineVisible: false,
         lastValueVisible: false,
         crosshairMarkerVisible: false,
@@ -11514,25 +11518,16 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       // The 21 is drawn dimmer so the two stay distinguishable.
       const e9 = thEma(closes, 9);
       const e21 = thEma(closes, 21);
-      const bull = (j) => e9[j] >= e21[j];
       const n_ = bars.length;
-      const lines = [[9, e9, TH_CHART.emaBull, TH_CHART.emaBear], [21, e21, TH_CHART.emaBull21, TH_CHART.emaBear21]].map(
-        ([len, e, upC, dnC]) => ({
-          len,
-          e,
-          upC,
-          dnC,
-          s: overlay(
-            upC,
-            bars.flatMap((b, j) => (j < len - 1 ? [] : [{ time: b.time, value: e[j], color: j < 20 ? upC : bull(j) ? upC : dnC }])),
-          ),
-        }),
-      );
+      const lines = [[9, e9, TH_CHART.ema9], [21, e21, TH_CHART.ema21]].map(([len, e, color]) => ({
+        len,
+        e,
+        s: overlay(color, bars.flatMap((b, j) => (j < len - 1 ? [] : [{ time: b.time, value: e[j] }]))),
+      }));
       if (n_ >= 22) {
         liveOverlaysRef.current.push((bar) => {
           // the EMA through the bar before, plus the forming candle's close
-          const v = lines.map(({ len, e }) => e[n_ - 2] + (2 / (len + 1)) * (bar.close - e[n_ - 2]));
-          lines.forEach(({ s: s_, upC, dnC }, k) => s_.update({ time: bar.time, value: v[k], color: v[0] >= v[1] ? upC : dnC }));
+          lines.forEach(({ len, e, s: s_ }) => s_.update({ time: bar.time, value: e[n_ - 2] + (2 / (len + 1)) * (bar.close - e[n_ - 2]) }));
         });
       }
     }
@@ -11837,10 +11832,11 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       };
     }
 
-    // the scan's fixed profile levels and gaps (always on; data set below)
+    // the scan's fixed profile levels and gaps, shown with the Volume Profile
+    // indicator only (the project's study found them no better than placebo)
     const pv = thProfileLevelsPrimitive();
     series.attachPrimitive(pv);
-    pv.set(snap?.volume_profile || null);
+    pv.set(indicators.includes("vp") ? snap?.volume_profile || null : null);
     pvRef.current = pv;
 
     // visible-range volume profile: recomputed whenever the view scrolls/zooms
@@ -11949,7 +11945,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
   }, [!!drawings]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    pvRef.current?.set(snap?.volume_profile || null);
+    pvRef.current?.set(indicators.includes("vp") ? snap?.volume_profile || null : null);
   }, [snap?.volume_profile, key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // markers (Break & retest, Smaug model): snapped to the bar of this
@@ -12030,11 +12026,10 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
         linesRef.current.push(
           series.createPriceLine({
             price: ai,
-            // bold = full color, 2px, long dashes (Chart's 15M, where
-            // the levels are the main read); otherwise a faint guide
-            color: aiBold ? color : `${color}aa`,
-            lineWidth: aiBold ? 2 : 1,
-            lineStyle: aiBold ? 3 : 2,
+            // a faint dashed guide; the trader's own levels are the solid ones
+            color: aiBold ? `${color}99` : `${color}66`,
+            lineWidth: 1,
+            lineStyle: 2,
             axisLabelVisible: aiLabels,
             // no title tag on the chart: it's bright and covers the candles; the
             // price still shows on the axis when aiLabels is on
