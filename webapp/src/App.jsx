@@ -10694,8 +10694,6 @@ const TH_CHART = {
   emaBull: "#26a69a",
   emaBear: "#ef5350",
   emaBull21: "rgba(38, 166, 154, 0.5)",
-  ema9: "rgba(91, 140, 255, 0.9)", // one colour, so trend flips don't add noise
-  ema21: "rgba(91, 140, 255, 0.4)",
   emaBear21: "rgba(239, 83, 80, 0.5)",
   vwap: "#e040fb",
   // volume profile, TradingView's VRVP colors: up/down volume, value area brighter
@@ -10704,6 +10702,7 @@ const TH_CHART = {
   vpUpVa: "rgba(38, 166, 154, 0.55)",
   vpDownVa: "rgba(239, 83, 80, 0.55)",
   vpPoc: "#ff9800",
+  vpPocLine: "rgba(255, 152, 0, 0.55)", // the line itself, softer than the legend value
   // the scan's profile levels (dPOC/cVAL...) and low-volume gaps: a quiet
   // blue, apart from the AI's and the plan's red/green
   pvLine: "rgba(169, 193, 220, 0.6)",
@@ -10902,8 +10901,8 @@ function thVolumeProfilePrimitive() {
         }
         const y = series.priceToCoordinate(prof.poc);
         if (y != null) {
-          ctx.strokeStyle = TH_CHART.vpPoc;
-          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = TH_CHART.vpPocLine;
+          ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.moveTo(0, Math.round(y) + 0.5);
           ctx.lineTo(right, Math.round(y) + 0.5);
@@ -11519,15 +11518,24 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       const e9 = thEma(closes, 9);
       const e21 = thEma(closes, 21);
       const n_ = bars.length;
-      const lines = [[9, e9, TH_CHART.ema9], [21, e21, TH_CHART.ema21]].map(([len, e, color]) => ({
+      // both lines take the trend's color: green while the 9 is above the
+      // 21, red below; the 21 fainter so the two stay distinguishable
+      const bull = (j) => e9[j] >= e21[j];
+      const lines = [
+        [9, e9, TH_CHART.emaBull, TH_CHART.emaBear],
+        [21, e21, TH_CHART.emaBull21, TH_CHART.emaBear21],
+      ].map(([len, e, upC, dnC]) => ({
         len,
         e,
-        s: overlay(color, bars.flatMap((b, j) => (j < len - 1 ? [] : [{ time: b.time, value: e[j] }]))),
+        upC,
+        dnC,
+        s: overlay(upC, bars.flatMap((b, j) => (j < len - 1 ? [] : [{ time: b.time, value: e[j], color: j < 20 || bull(j) ? upC : dnC }]))),
       }));
       if (n_ >= 22) {
         liveOverlaysRef.current.push((bar) => {
           // the EMA through the bar before, plus the forming candle's close
-          lines.forEach(({ len, e, s: s_ }) => s_.update({ time: bar.time, value: e[n_ - 2] + (2 / (len + 1)) * (bar.close - e[n_ - 2]) }));
+          const v = lines.map(({ len, e }) => e[n_ - 2] + (2 / (len + 1)) * (bar.close - e[n_ - 2]));
+          lines.forEach(({ s: s_, upC, dnC }, k) => s_.update({ time: bar.time, value: v[k], color: v[0] >= v[1] ? upC : dnC }));
         });
       }
     }
@@ -12027,7 +12035,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
           series.createPriceLine({
             price: ai,
             // a faint dashed guide; the trader's own levels are the solid ones
-            color: aiBold ? `${color}99` : `${color}66`,
+            color: aiBold ? `${color}cc` : `${color}99`,
             lineWidth: 1,
             lineStyle: 2,
             axisLabelVisible: aiLabels,

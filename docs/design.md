@@ -224,13 +224,16 @@ charts the trader already uses. Conventions:
 
 - Kept quiet on purpose (Dec 2026, "really busy"): no grid, no last-price line
   across the chart (the price is the axis label), 1px indicator lines.
-- AI levels are faint 1px dashed guides (a touch stronger on 1m/5m/15m); the
-  trader's levels are solid. No line titles on the chart (they spilled over
+- AI levels are 1px dashed guides at partial strength (80% on 1m/5m/15m, 60%
+  longer; 60/40 was too faint); the trader's levels are solid. No line titles on the chart (they spilled over
   candles); prices sit on the axis.
 - Pre- and post-market are one solid faint blue band per stretch (`extShade`,
   a primitive: a histogram per bar left stripes).
-- EMA 9/21 are one blue, the 21 fainter. They used to take the trend's color,
-  which flipped often enough to add noise.
+- EMA 9/21 take the trend's color (green while the 9 is above the 21, red
+  below), the 21 fainter, at 1px. A single blue was tried and dropped: it hid
+  the bias.
+- The visible-range profile's POC line is 1px and muted (`vpPocLine`); the
+  legend value keeps the full orange.
 - Candles sit under indicator lines and levels, as in TradingView.
 - Timeframe and indicators are remembered and shared across pages
   (`useChartPrefs`). Starting windows: 52 weekly bars, 75 daily, a week on 1h.
