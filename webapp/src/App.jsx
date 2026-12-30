@@ -11589,7 +11589,8 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       },
       // no grid: the level lines are the horizontal reference
       grid: { vertLines: { visible: false }, horzLines: { visible: false } },
-      rightPriceScale: { borderColor: TH_CHART.edge, scaleMargins: { top: 0.08, bottom: hasVol ? 0.22 : 0.08 } },
+      // the top margin keeps candles below the two-line OHLC/VRVP readout (~50px)
+      rightPriceScale: { borderColor: TH_CHART.edge, scaleMargins: { top: Math.min(0.2, 56 / height), bottom: hasVol ? 0.22 : 0.08 } },
       timeScale: {
         borderColor: TH_CHART.edge,
         timeVisible: intraday,
