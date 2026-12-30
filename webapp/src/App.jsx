@@ -10675,7 +10675,9 @@ function ThCard({ item, snap, plan, userId, today, onSaved, onDraft, onClose }) 
 const TH_CHART = {
   bg: "#1a1b1f", // the card behind it (B.surface), as the old embed used
   text: "#b2b5be",
-  active: "#5b8cff", // selected timeframe text; TradingView's #2962ff is 3.5:1
+  active: "#5b8cff", // accent (Next, sliders); TradingView's #2962ff is 3.5:1
+  sel: "#e0e3eb", // a selected toggle: soft white on a faint white wash, not blue
+  selBg: "rgba(255, 255, 255, 0.09)",
   axis: "#9598a1", // TradingView's #787b86 is 4.1:1 here; this clears 4.5
   grid: "rgba(42, 46, 57, 0.6)",
   edge: "#2a2e39",
@@ -11298,17 +11300,14 @@ function useDrawings(ticker) {
 
 function DrawToolbar({ tool, setTool, drawings }) {
   const [picking, setPicking] = useState(false);
-  // trash with nothing selected clears the ticker, but only on a second click
+  // trash with nothing selected clears the ticker, after an in-page confirm
+  // (not window.confirm, which stops the page)
   const [armed, setArmed] = useState(false);
-  useEffect(() => {
-    if (!armed) return;
-    const t = setTimeout(() => setArmed(false), 3000);
-    return () => clearTimeout(t);
-  }, [armed]);
   const sel = drawings.list.find((d) => d.id === drawings.selected);
   const shownColor = sel ? drawColor(sel) : drawings.color;
   const recolorable = sel && sel.kind !== "long" && sel.kind !== "short";
   const pick = (c) => {
+    setArmed(false);
     drawings.setColor(c);
     if (recolorable) drawings.save({ ...sel, style: { ...(sel.style || {}), color: c } });
     setPicking(false);
@@ -11316,9 +11315,8 @@ function DrawToolbar({ tool, setTool, drawings }) {
   const trash = () => {
     if (sel) return drawings.remove(sel.id);
     if (!drawings.list.length) return;
-    if (!armed) return setArmed(true);
-    setArmed(false);
-    drawings.removeAll();
+    setPicking(false);
+    setArmed((v) => !v);
   };
   const btn = {
     width: 30,
@@ -11360,17 +11358,26 @@ function DrawToolbar({ tool, setTool, drawings }) {
               border: "none",
               borderRadius: 4,
               cursor: "pointer",
-              background: on ? "rgba(41, 98, 255, 0.18)" : "transparent",
-              color: on ? TH_CHART.active : TH_CHART.text,
+              background: on ? TH_CHART.selBg : "transparent",
+              color: on ? TH_CHART.sel : TH_CHART.text,
             }}
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round">
               {tint ? (
-                <>
-                  <rect x="4" y={k === "long" ? 4 : 12} width="16" height="8" fill={tint} fillOpacity="0.35" stroke="none" />
-                  <rect x="4" y={k === "long" ? 12 : 4} width="16" height="8" fill={k === "long" ? TH_CHART.down : TH_CHART.up} fillOpacity="0.35" stroke="none" />
-                  <path d="M4 12h16" />
-                </>
+                // target zone (green) on the side the trade goes, stop (red) on the other, arrow the way it goes
+                k === "long" ? (
+                  <>
+                    <rect x="4" y="3" width="16" height="11" fill={TH_CHART.up} fillOpacity="0.5" stroke="none" />
+                    <rect x="4" y="14" width="16" height="6" fill={TH_CHART.down} fillOpacity="0.5" stroke="none" />
+                    <path d="M12 17V6M8.5 9.5L12 6l3.5 3.5" strokeWidth="1.8" strokeLinecap="round" />
+                  </>
+                ) : (
+                  <>
+                    <rect x="4" y="4" width="16" height="6" fill={TH_CHART.down} fillOpacity="0.5" stroke="none" />
+                    <rect x="4" y="10" width="16" height="11" fill={TH_CHART.up} fillOpacity="0.5" stroke="none" />
+                    <path d="M12 7v11M8.5 14.5L12 18l3.5-3.5" strokeWidth="1.8" strokeLinecap="round" />
+                  </>
+                )
               ) : (
                 <path d={path} />
               )}
@@ -11382,7 +11389,10 @@ function DrawToolbar({ tool, setTool, drawings }) {
       <div style={{ position: "relative" }}>
         <button
           title={sel ? "Colour of the selected drawing" : "Colour for new drawings"}
-          onClick={() => setPicking((v) => !v)}
+          onClick={() => {
+            setArmed(false);
+            setPicking((v) => !v);
+          }}
           style={btn}
         >
           <span style={{ width: 14, height: 14, borderRadius: 3, background: shownColor, boxShadow: "0 0 0 1px rgba(255,255,255,0.25)" }} />
@@ -11422,26 +11432,60 @@ function DrawToolbar({ tool, setTool, drawings }) {
           </div>
         )}
       </div>
-      <button
-        title={
-          sel
-            ? "Delete the selected drawing (Del)"
-            : armed
-              ? `Click again to delete all ${drawings.list.length} drawings on this ticker`
-              : "Delete all drawings on this ticker (click twice)"
-        }
-        onClick={trash}
-        style={{
-          ...btn,
-          color: armed ? TH_CHART.down : TH_CHART.text,
-          background: armed ? "rgba(242, 54, 69, 0.15)" : "transparent",
-          opacity: sel || drawings.list.length ? 1 : 0.35,
-        }}
-      >
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" />
-        </svg>
-      </button>
+      <div style={{ position: "relative" }}>
+        <button
+          title={sel ? "Delete the selected drawing (Del)" : "Delete all drawings on this ticker"}
+          onClick={trash}
+          style={{
+            ...btn,
+            color: armed ? TH_CHART.down : TH_CHART.text,
+            background: armed ? "rgba(242, 54, 69, 0.15)" : "transparent",
+            opacity: sel || drawings.list.length ? 1 : 0.35,
+          }}
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" />
+          </svg>
+        </button>
+        {armed && (
+          <div
+            style={{
+              position: "absolute",
+              left: 34,
+              top: -4,
+              zIndex: 5,
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              padding: "6px 8px",
+              whiteSpace: "nowrap",
+              background: "#1e222d",
+              border: `1px solid ${TH_CHART.edge}`,
+              borderRadius: 6,
+              boxShadow: "0 4px 12px rgba(0,0,0,0.4)",
+              color: TH_CHART.sel,
+              font: `12px ${TH_CHART.font}`,
+            }}
+          >
+            Delete {drawings.list.length} drawing{drawings.list.length === 1 ? "" : "s"}?
+            <button
+              onClick={() => {
+                setArmed(false);
+                drawings.removeAll();
+              }}
+              style={{ border: "none", borderRadius: 4, padding: "3px 8px", cursor: "pointer", background: TH_CHART.down, color: "#fff", font: "inherit" }}
+            >
+              Delete
+            </button>
+            <button
+              onClick={() => setArmed(false)}
+              style={{ border: "none", borderRadius: 4, padding: "3px 8px", cursor: "pointer", background: TH_CHART.selBg, color: TH_CHART.sel, font: "inherit" }}
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -12884,8 +12928,8 @@ function SmaugChart({
                 ...tbBtn,
                 fontSize: 13.5,
                 fontWeight: on ? 700 : 500,
-                color: on ? TH_CHART.active : TH_CHART.text,
-                background: on ? "rgba(41, 98, 255, 0.12)" : "transparent",
+                color: on ? TH_CHART.sel : TH_CHART.text,
+                background: on ? TH_CHART.selBg : "transparent",
                 padding: "5px 10px",
               }}
             >
@@ -12937,8 +12981,8 @@ function SmaugChart({
           }
           style={{
             ...tbBtn,
-            color: autoScale ? TH_CHART.active : TH_CHART.axis,
-            background: autoScale ? "rgba(41, 98, 255, 0.12)" : "transparent",
+            color: autoScale ? TH_CHART.sel : TH_CHART.axis,
+            background: autoScale ? TH_CHART.selBg : "transparent",
             marginRight: 6,
           }}
         >
@@ -13277,8 +13321,8 @@ function ReplayControls({ replay, dayPicker = false }) {
       style={{
         ...tbBtn,
         padding: "4px 8px",
-        color: on ? TH_CHART.active : TH_CHART.text,
-        background: on ? "rgba(41, 98, 255, 0.12)" : "transparent",
+        color: on ? TH_CHART.sel : TH_CHART.text,
+        background: on ? TH_CHART.selBg : "transparent",
       }}
     >
       {label}
