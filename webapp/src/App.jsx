@@ -11830,10 +11830,13 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       }
     } else if (dayIdx.length) {
       chart.timeScale().setVisibleLogicalRange({ from: dayIdx[0] - 6, to: dayIdx[dayIdx.length - 1] + 6 });
-    } else if (viewFrom != null && viewFrom > 0) {
-      chart.timeScale().setVisibleLogicalRange({ from: viewFrom - 0.5, to: n + 2 });
-    } else if (n > 120) chart.timeScale().setVisibleLogicalRange({ from: n - 120, to: n + 3 });
-    else chart.timeScale().fitContent();
+    } else {
+      // newest bar ~60% across, with open space to its right (as in the fixed
+      // scale) on today's chart; a past day fills the width
+      const from = viewFrom != null && viewFrom > 0 ? viewFrom - 0.5 : n > 120 ? n - 120 : -0.5;
+      const pad = focusDate ? 3 : Math.max(3, (n - 1 - from) * 0.65);
+      chart.timeScale().setVisibleLogicalRange({ from, to: n - 1 + pad });
+    }
 
     let isManual = manual;
     const markManual = () => {
