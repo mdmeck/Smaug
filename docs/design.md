@@ -235,6 +235,9 @@ charts the trader already uses. Conventions:
 - The visible-range profile's POC line is 1px and muted (`vpPocLine`); the
   legend value keeps the full orange.
 - Candles sit under indicator lines and levels, as in TradingView.
+- Volume is an indicator toggle (`vol`), on by default. The visible-range
+  volume profile is at most 15% of the chart's width, in faint colours
+  (10% outside the value area, 22% inside).
 - Drawings (left toolbar: line, ray, rectangle, long/short, freehand) are
   saved per ticker in `chart_drawings`, each with its own `style.color`,
   default soft white. The swatch sets the colour for new drawings and
