@@ -10119,6 +10119,13 @@ function thDist(v, price) {
 const VP_MATCH = 0.001;
 const VP_TEXT = "oklch(0.8 0.05 235)"; // a quiet blue, distinct from AI purple; 7:1 on sunken
 const VP_NAMES = { POC: "point of control", VAH: "value area high", VAL: "value area low" };
+// what each profile term means, for tooltips
+const VP_MEANS = {
+  POC: "the price where the most shares traded",
+  VAH: "the top of the value area, the price range holding 70% of the volume",
+  VAL: "the bottom of the value area, the price range holding 70% of the volume",
+};
+const VP_CAVEAT = "Context only: the project's study found profile levels no better than random ones as bounce or break points.";
 function vpLevels(vp) {
   const out = [];
   const add = (p, prefix, scope) =>
@@ -10126,7 +10133,12 @@ function vpLevels(vp) {
     ["poc", "vah", "val"].forEach((k) => {
       if (p[k] == null) return;
       const tag = `${prefix}${k.toUpperCase()}`;
-      out.push({ price: Number(p[k]), tag, tip: `${tag}: ${scope} ${VP_NAMES[k.toUpperCase()]}, ${Number(p[k]).toFixed(2)}` });
+      out.push({
+        price: Number(p[k]),
+        tag,
+        tip: `${tag}: ${scope} ${VP_NAMES[k.toUpperCase()]}, ${Number(p[k]).toFixed(2)}`,
+        help: `${tag} ${Number(p[k]).toFixed(2)}: the ${scope} ${VP_NAMES[k.toUpperCase()]}, ${VP_MEANS[k.toUpperCase()]} ${prefix === "d" ? "in the previous session" : "over those sessions combined"}. ${VP_CAVEAT}`,
+      });
     });
   add(vp?.prior_day, "d", "prior day's");
   add(vp?.composite_10d, "c", `${vp?.composite_10d?.sessions || 10}-session`);
@@ -10976,6 +10988,7 @@ function thSessionShadePrimitive(spans, cut) {
 
 function thProfileLevelsPrimitive() {
   let data = null;
+  let hits = []; // label boxes from the last draw, for hover tooltips
   let series = null;
   let chart = null;
   let requestUpdate = null;
@@ -10986,6 +10999,7 @@ function thProfileLevelsPrimitive() {
         const w = mediaSize.width;
         ctx.font = `10px ${TH_CHART.font}`;
         ctx.textBaseline = "alphabetic";
+        hits = [];
         for (const g of data.gaps) {
           const y1 = series.priceToCoordinate(g.hi);
           const y2 = series.priceToCoordinate(g.lo);
@@ -10994,7 +11008,16 @@ function thProfileLevelsPrimitive() {
           ctx.fillStyle = TH_CHART.pvGap;
           ctx.fillRect(0, top, w, Math.abs(y2 - y1));
           ctx.fillStyle = TH_CHART.pvText;
-          ctx.fillText(`THIN ${g.lo.toFixed(2)}–${g.hi.toFixed(2)}`, top + 12 < 46 ? 330 : 6, top + 12);
+          const text = `THIN ${g.lo.toFixed(2)}–${g.hi.toFixed(2)}`;
+          const gx = top + 12 < 46 ? 330 : 6;
+          ctx.fillText(text, gx, top + 12);
+          hits.push({
+            x: gx,
+            y: top,
+            w: ctx.measureText(text).width,
+            h: 16,
+            help: `${text}: a low-volume gap in the last ${data.sessions} sessions combined, a price range where little traded. The idea is that price moves through such zones quickly. ${VP_CAVEAT}`,
+          });
         }
         ctx.strokeStyle = TH_CHART.pvLine;
         ctx.lineWidth = 1;
@@ -11017,6 +11040,7 @@ function thProfileLevelsPrimitive() {
           ctx.fillStyle = TH_CHART.pvText;
           ctx.fillText(l.tag, x, y - 3);
           placed.push([y, x + ctx.measureText(l.tag).width]);
+          hits.push({ x, y: y - 14, w: ctx.measureText(l.tag).width, h: 16, help: l.help });
         }
         ctx.setLineDash([]);
       });
@@ -11035,8 +11059,13 @@ function thProfileLevelsPrimitive() {
     },
     paneViews: () => [view],
     updateAllViews() {},
+    // the label under a point in the pane, if any
+    hit(x, y) {
+      return hits.find((h) => x >= h.x - 3 && x <= h.x + h.w + 3 && y >= h.y && y <= h.y + h.h) || null;
+    },
     set(vp) {
-      data = vp ? { levels: vpLevels(vp), gaps: vpGaps(vp) } : null;
+      data = vp ? { levels: vpLevels(vp), gaps: vpGaps(vp), sessions: vp?.composite_10d?.sessions || 10 } : null;
+      hits = [];
       if (chart && requestUpdate) requestUpdate();
     },
   };
@@ -11552,6 +11581,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
   const linesRef = useRef([]);
   const pvRef = useRef(null);
   const [legend, setLegend] = useState(null);
+  const [tip, setTip] = useState(null); // {x, y, text} over a profile label
   const [vpStats, setVpStats] = useState(null);
   const intraday = !["D", "W"].includes(tf);
   // stored chart bars first; for D/W the snapshot's shorter `context` covers
@@ -11846,13 +11876,40 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       movedRef.current?.(true);
     };
     let downAt = null;
+    let freed = false;
+    const inPricePane = (e) => {
+      const r = box.getBoundingClientRect();
+      const x = e.clientX - r.left;
+      const y = e.clientY - r.top;
+      return x >= 0 && y >= 0 && x < chart.timeScale().width() && y < (chart.panes()[0]?.getHeight() ?? 0);
+    };
     const onUserDown = (e) => {
       downAt = { x: e.clientX, y: e.clientY };
+      // dragging the chart moves it up and down as well as sideways (the
+      // library only pans prices once the axis stops autoscaling); a plain
+      // click puts autoscaling back
+      const ps = chart.priceScale("right");
+      if (e.button === 0 && inPricePane(e) && ps.options().autoScale) {
+        ps.setAutoScale(false);
+        freed = true;
+      }
     };
     const onUserUp = (e) => {
-      if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 3) markManual(); // a drag, not a click
+      const dragged = downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 3;
+      if (dragged) markManual(); // a drag, not a click
+      else if (freed) chart.priceScale("right").setAutoScale(true);
+      freed = false;
       downAt = null;
     };
+    // tooltips for the profile labels drawn on the canvas
+    const onHover = (e) => {
+      const r = box.getBoundingClientRect();
+      const h = pvRef.current?.hit(e.clientX - r.left, e.clientY - r.top);
+      setTip((cur) => (h ? (cur?.text === h.help ? cur : { x: h.x, y: h.y + h.h + 4, text: h.help }) : null));
+    };
+    const onLeave = () => setTip(null);
+    box.addEventListener("mousemove", onHover);
+    box.addEventListener("mouseleave", onLeave);
     box.addEventListener("wheel", markManual, { passive: true });
     box.addEventListener("pointerdown", onUserDown);
     window.addEventListener("pointerup", onUserUp);
@@ -12104,6 +12161,8 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       drawCleanupRef.current?.();
       drawCleanupRef.current = null;
       box.removeEventListener("wheel", markManual);
+      box.removeEventListener("mousemove", onHover);
+      box.removeEventListener("mouseleave", onLeave);
       box.removeEventListener("pointerdown", onUserDown);
       window.removeEventListener("pointerup", onUserUp);
       const ps = chart.priceScale("right");
@@ -12351,16 +12410,48 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
           {lv("L", shown.low)}
           {lv("C", shown.close)}
           {vpStats && (
-            <div style={{ marginTop: 3, fontSize: 12 }}>
-              <span style={{ color: TH_CHART.text, marginRight: 8 }}>VRVP</span>
-              <span style={{ color: TH_CHART.axis }}>POC </span>
-              <span style={{ color: TH_CHART.vpPoc, marginRight: 8 }}>{vpStats.poc.toFixed(2)}</span>
-              <span style={{ color: TH_CHART.axis }}>VAH </span>
-              <span style={{ color: TH_CHART.text, marginRight: 8 }}>{vpStats.vah.toFixed(2)}</span>
-              <span style={{ color: TH_CHART.axis }}>VAL </span>
-              <span style={{ color: TH_CHART.text }}>{vpStats.val.toFixed(2)}</span>
+            <div style={{ marginTop: 3, fontSize: 12, pointerEvents: "auto", display: "inline-block", cursor: "help" }}>
+              <span
+                title="VRVP: visible range volume profile, the shares traded at each price across the candles on screen (the bars on the right). It changes as you scroll or zoom."
+                style={{ color: TH_CHART.text, marginRight: 8 }}
+              >
+                VRVP
+              </span>
+              <span title={`POC: point of control, ${VP_MEANS.POC} in the candles on screen.`}>
+                <span style={{ color: TH_CHART.axis }}>POC </span>
+                <span style={{ color: TH_CHART.vpPoc, marginRight: 8 }}>{vpStats.poc.toFixed(2)}</span>
+              </span>
+              <span title={`VAH: value area high, ${VP_MEANS.VAH} in the candles on screen.`}>
+                <span style={{ color: TH_CHART.axis }}>VAH </span>
+                <span style={{ color: TH_CHART.text, marginRight: 8 }}>{vpStats.vah.toFixed(2)}</span>
+              </span>
+              <span title={`VAL: value area low, ${VP_MEANS.VAL} in the candles on screen.`}>
+                <span style={{ color: TH_CHART.axis }}>VAL </span>
+                <span style={{ color: TH_CHART.text }}>{vpStats.val.toFixed(2)}</span>
+              </span>
             </div>
           )}
+        </div>
+      )}
+      {tip && (
+        <div
+          style={{
+            position: "absolute",
+            left: Math.min(tip.x, 600),
+            top: tip.y,
+            zIndex: 3,
+            maxWidth: 340,
+            padding: "6px 9px",
+            pointerEvents: "none",
+            background: "#1e222d",
+            border: `1px solid ${TH_CHART.edge}`,
+            borderRadius: 6,
+            boxShadow: "0 4px 12px rgba(0,0,0,0.4)",
+            color: TH_CHART.sel,
+            font: `12px/1.45 ${TH_CHART.font}`,
+          }}
+        >
+          {tip.text}
         </div>
       )}
     </div>
