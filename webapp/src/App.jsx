@@ -10699,10 +10699,11 @@ const TH_CHART = {
   emaBear21: "rgba(239, 83, 80, 0.5)",
   vwap: "#e040fb",
   // volume profile, TradingView's VRVP colors: up/down volume, value area brighter
-  vpUp: "rgba(38, 166, 154, 0.30)",
-  vpDown: "rgba(239, 83, 80, 0.30)",
-  vpUpVa: "rgba(38, 166, 154, 0.55)",
-  vpDownVa: "rgba(239, 83, 80, 0.55)",
+  // quiet on purpose: the profile is context behind the candles
+  vpUp: "rgba(38, 166, 154, 0.10)",
+  vpDown: "rgba(239, 83, 80, 0.10)",
+  vpUpVa: "rgba(38, 166, 154, 0.22)",
+  vpDownVa: "rgba(239, 83, 80, 0.22)",
   vpPoc: "#ff9800",
   vpPocLine: "rgba(255, 152, 0, 0.55)", // the line itself, softer than the legend value
   // the scan's profile levels (dPOC/cVAL...) and low-volume gaps: a quiet
@@ -10885,7 +10886,7 @@ function thVolumeProfilePrimitive() {
     draw(target) {
       if (!prof || !series) return;
       target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
-        const maxW = mediaSize.width * 0.28;
+        const maxW = mediaSize.width * 0.15;
         const right = mediaSize.width;
         for (let k = 0; k < prof.tot.length; k++) {
           if (!prof.tot[k]) continue;
@@ -11564,7 +11565,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
     value: b[5] ?? 0,
     color: b[6] === LIVE_IEX ? (b[4] >= b[1] ? TH_CHART.volUpIex : TH_CHART.volDownIex) : b[4] >= b[1] ? TH_CHART.volUp : TH_CHART.volDown,
   }));
-  const hasVol = vols.some((v) => v.value > 0);
+  const hasVol = indicators.includes("vol") && vols.some((v) => v.value > 0);
   const paneInds = indicators.filter((k) => TH_PANE_INDS.has(k));
   const key = `${ticker}|${tf}|${bars.length}|${bars[bars.length - 1]?.time}|${focusDate || ""}|${height}|${indicators.join(",")}|${fixed}`;
   const shownBars = replayCut == null ? bars : bars.filter(replayKeep(replayCut));
@@ -12544,6 +12545,7 @@ const SLIDE_INDICATORS = [
   ["ema", "EMA 9/21", "close"],
   ["vwap", "VWAP", "session, hlc3 · intraday"],
   ["vp", "Volume Profile", "visible range, 60 rows, VA 70%"],
+  ["vol", "Volume", "bars under the price"],
   ["brt", "Break & retest", "midday script's setups · ✓ passed every filter"],
   ["model", "Smaug model", "L / S / X from the latest entry model · SPY"],
   ["rsi", "RSI", "14, close"],
@@ -12551,8 +12553,18 @@ const SLIDE_INDICATORS = [
 ];
 const readSlideInd = () => {
   try {
-    const v = JSON.parse(localStorage.getItem(SLIDE_IND_KEY) || "[]");
-    return Array.isArray(v) ? v.filter((k) => SLIDE_INDICATORS.some(([x]) => x === k)) : [];
+    let v = JSON.parse(localStorage.getItem(SLIDE_IND_KEY) || "[]");
+    if (!Array.isArray(v)) v = [];
+    // Volume became a toggle in Dec 2026; it was always shown before, so
+    // start it on once for saved preferences that predate it
+    if (!localStorage.getItem("smaug.slides.volSeen")) {
+      localStorage.setItem("smaug.slides.volSeen", "1");
+      if (!v.includes("vol")) {
+        v = [...v, "vol"];
+        localStorage.setItem(SLIDE_IND_KEY, JSON.stringify(v));
+      }
+    }
+    return v.filter((k) => SLIDE_INDICATORS.some(([x]) => x === k));
   } catch {
     return [];
   }
