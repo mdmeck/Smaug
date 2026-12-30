@@ -12674,9 +12674,9 @@ const liveMaybeOpen = (sec) => {
 };
 
 function useLiveBars(ticker, enabled) {
-  const [state, setState] = useState({ rows: null, status: "off" });
+  const [state, setState] = useState({ rows: null, status: "off", feed: "iex" });
   useEffect(() => {
-    setState({ rows: null, status: "off" });
+    setState({ rows: null, status: "off", feed: "iex" });
     if (!enabled || !ticker) return;
     const byTime = new Map(); // minute -> [t, o, h, l, c, v], IEX
     const sipByTime = new Map(); // the same minute from the full market, once 16m old
@@ -12686,6 +12686,7 @@ function useLiveBars(ticker, enabled) {
     let stopped = false;
     let inflight = false;
     let errors = 0;
+    let feed = "iex";
     const later = (ms) => {
       clearTimeout(timer);
       timer = setTimeout(poll, ms);
@@ -12693,7 +12694,7 @@ function useLiveBars(ticker, enabled) {
     const publish = (status) => {
       const rows = new Map(byTime);
       sipByTime.forEach((b, t) => rows.set(t, b));
-      setState({ rows: [...rows.values()].sort((a, b) => a[0] - b[0]), status });
+      setState({ rows: [...rows.values()].sort((a, b) => a[0] - b[0]), status, feed });
     };
     async function poll() {
       timer = null;
@@ -12717,6 +12718,12 @@ function useLiveBars(ticker, enabled) {
         const s = data.session;
         (data.bars || []).forEach((b) => {
           byTime.set(b[0], [...b.slice(0, 6), LIVE_IEX]);
+          since = Math.max(since || 0, b[0] + 60);
+        });
+        // Yahoo's completed minutes are full-market: final, like SIP's
+        feed = data.feed || "iex";
+        (data.full || []).forEach((b) => {
+          sipByTime.set(b[0], [...b.slice(0, 6), LIVE_SIP]);
           since = Math.max(since || 0, b[0] + 60);
         });
         if (data.forming) byTime.set(data.forming[0], [...data.forming, LIVE_IEX]);
@@ -12818,12 +12825,15 @@ function mergeLiveBars(base, live) {
   return out;
 }
 
-function LiveTag({ status }) {
+function LiveTag({ status, feed = "iex" }) {
   if (status === "off") return null;
+  const yh = feed === "yahoo";
   const [color, text, tip] = {
-    live: [TH_CHART.up, "Live · IEX", "The newest ~16 candles are real-time from Alpaca's IEX feed (a few % of the market's trades and volume, so opens, closes and wicks can differ by cents), updated every 2s. Older candles are swapped for the full-market bars as Alpaca's free plan releases them, 15 minutes late."],
-    pre: [TH_CHART.axis, "Premarket · IEX", "Premarket candles from Alpaca's IEX feed, updated every minute."],
-    closed: [TH_CHART.axis, "IEX · closed", "Today's IEX candles, final until the after-close refresh brings the full-market bars."],
+    live: yh
+      ? [TH_CHART.up, "Live · Yahoo", "Completed candles are full-market from Yahoo (about a second behind), updated every 2s. The forming candle is built from IEX trades with Yahoo's latest price; its volume fills in when the minute closes. Falls back to IEX for 5 minutes if Yahoo refuses."]
+      : [TH_CHART.up, "Live · IEX", "Yahoo is unavailable, so the newest ~16 candles are from Alpaca's IEX feed (a few % of the market's trades and volume, so opens, closes and wicks can differ by cents), updated every 2s. Older candles are swapped for the full-market bars as Alpaca's free plan releases them, 15 minutes late. Yahoo is retried every 5 minutes."],
+    pre: [TH_CHART.axis, yh ? "Premarket · Yahoo" : "Premarket · IEX", "Premarket candles, updated every minute."],
+    closed: [TH_CHART.axis, yh ? "Yahoo · closed" : "IEX · closed", "Today's candles, final until the after-close refresh."],
     error: [TH_CHART.down, "Live paused", "The live feed failed; retrying. Details are in the browser console."],
   }[status];
   return (
@@ -12988,7 +12998,7 @@ function SmaugChart({
         {sep}
         <ReplayControls replay={replay} dayPicker={!focusDate} />
         <span style={{ marginLeft: "auto" }} />
-        <LiveTag status={live.status} />
+        <LiveTag status={live.status} feed={live.feed} />
         <button
           onClick={toggleAutoScale}
           title={
