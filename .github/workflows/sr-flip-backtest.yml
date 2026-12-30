@@ -1,0 +1,38 @@
+name: Support/resistance flip backtest
+
+# Read-only research job (research/sr_flip/README.md). It gets no Supabase
+# secrets, so it can't write to Smaug's tables.
+on:
+  push:
+    branches: [claude/sr-flip-backtest]
+    paths: ["research/sr_flip/backtest.py", ".github/workflows/sr-flip-backtest.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash   # adds pipefail
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pandas numpy requests yfinance
+      - run: python -m research.sr_flip.backtest --selftest
+      - name: Backtest
+        env:
+          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
+          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
+        run: |
+          python -u -m research.sr_flip.backtest --out out
+          cat out/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sr-flip-backtest
+          path: out
