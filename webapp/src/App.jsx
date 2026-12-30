@@ -11692,7 +11692,22 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
     if (extSpans.length) series.attachPrimitive(thSessionShadePrimitive(extSpans, () => cutRef.current));
     // fixed scale: the price axis spans a set % of price around what's in view
     // (the overlays don't stretch it), instead of fitting every wick
-    if (fixed) {
+    if (!fixed) {
+      // Auto fits what's in view, then stretches so the latest price sits at
+      // least ~20% from the top and bottom: nearby levels stay on screen
+      series.applyOptions({
+        autoscaleInfoProvider: (original) => {
+          const r = original();
+          if (!r?.priceRange) return r;
+          const d = series.data();
+          const c = d[d.length - 1]?.close;
+          if (c == null) return r;
+          const { minValue: lo, maxValue: hi } = r.priceRange;
+          const m = (hi - lo) * 0.3;
+          return { ...r, priceRange: { minValue: Math.min(lo, c - m), maxValue: Math.max(hi, c + m) } };
+        },
+      });
+    } else {
       const pct = TH_FIXED_PCT[tf] ?? 0.01;
       series.applyOptions({
         autoscaleInfoProvider: (original) => {
@@ -12410,7 +12425,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
           {lv("L", shown.low)}
           {lv("C", shown.close)}
           {vpStats && (
-            <div style={{ marginTop: 3, fontSize: 12, pointerEvents: "auto", display: "inline-block", cursor: "help" }}>
+            <div style={{ marginTop: 3, fontSize: 12, pointerEvents: "auto", width: "fit-content", cursor: "help" }}>
               <span
                 title="VRVP: visible range volume profile, the shares traded at each price across the candles on screen (the bars on the right). It changes as you scroll or zoom."
                 style={{ color: TH_CHART.text, marginRight: 8 }}
