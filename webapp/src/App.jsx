@@ -11502,7 +11502,7 @@ function DrawToolbar({ tool, setTool, drawings }) {
 const replayEnd = (t) => (typeof t === "number" ? t : Date.parse(`${t}T21:00:00Z`) / 1000);
 const replayKeep = (cut) => (d) => cut == null || replayEnd(d.time) <= cut;
 
-function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, height = TH_CHART_HEIGHT, aiLabels = false, aiBold = false, view = null, indicators = [], replayCut = null, markers = [], onPickTime = null, fixed = false, drawings = null, tool = "cursor", onToolDone = null }) {
+function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, height = TH_CHART_HEIGHT, aiLabels = false, aiBold = false, view = null, indicators = [], replayCut = null, markers = [], onPickTime = null, fixed = false, drawings = null, tool = "cursor", onToolDone = null, resetSeq = 0, onMoved = null }) {
   const boxRef = useRef(null);
   // drawings: the latest props for the chart's listeners, and the in-progress
   // state (placing, selected, dragging), which outlives a chart re-create
@@ -11535,6 +11535,8 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
   const drawCleanupRef = useRef(null);
   const liveOverlaysRef = useRef([]);
   const pickRef = useRef(onPickTime);
+  const movedRef = useRef(onMoved);
+  movedRef.current = onMoved;
   pickRef.current = onPickTime;
   const markersRef = useRef(null);
   const chartRef = useRef(null);
@@ -11801,10 +11803,15 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
         : view?.days != null && intraday
         ? bars.findIndex((b) => b.time >= bars[n - 1].time - view.days * 86400)
         : null;
-    const viewId = `${ticker}|${tf}|${focusDate || ""}|${height}|${fixed}`;
+    // resetSeq is in the id: Reset lays the chart out fresh
+    const viewId = `${ticker}|${tf}|${focusDate || ""}|${height}|${fixed}|${resetSeq}`;
     const prev = viewRef.current;
-    const following = !prev || prev.id !== viewId || !prev.range || prev.range.to >= prev.n - 1.5;
-    if (fixed && following && !dayIdx.length) {
+    const fresh = !prev || prev.id !== viewId || !prev.range;
+    // once the trader moves, zooms or drags the price axis, the view is theirs:
+    // a re-create (every new live bar) restores it rather than re-laying it out
+    const manual = !fresh && prev.manual;
+    if (fresh) movedRef.current?.(false);
+    if (fixed && fresh && !dayIdx.length) {
       // fixed: set candle width, newest bar a little right of center
       const ts = chart.timeScale();
       const w = box.clientWidth;
@@ -11816,12 +11823,35 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       const grow = n - prev.n;
       const follow = prev.range.to >= prev.n - 1.5;
       chart.timeScale().setVisibleLogicalRange(follow ? { from: prev.range.from + grow, to: prev.range.to + grow } : prev.range);
+      if (prev.price) {
+        const ps = chart.priceScale("right");
+        ps.setAutoScale(false);
+        ps.setVisibleRange(prev.price);
+      }
     } else if (dayIdx.length) {
       chart.timeScale().setVisibleLogicalRange({ from: dayIdx[0] - 6, to: dayIdx[dayIdx.length - 1] + 6 });
     } else if (viewFrom != null && viewFrom > 0) {
       chart.timeScale().setVisibleLogicalRange({ from: viewFrom - 0.5, to: n + 2 });
     } else if (n > 120) chart.timeScale().setVisibleLogicalRange({ from: n - 120, to: n + 3 });
     else chart.timeScale().fitContent();
+
+    let isManual = manual;
+    const markManual = () => {
+      if (isManual) return;
+      isManual = true;
+      movedRef.current?.(true);
+    };
+    let downAt = null;
+    const onUserDown = (e) => {
+      downAt = { x: e.clientX, y: e.clientY };
+    };
+    const onUserUp = (e) => {
+      if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 3) markManual(); // a drag, not a click
+      downAt = null;
+    };
+    box.addEventListener("wheel", markManual, { passive: true });
+    box.addEventListener("pointerdown", onUserDown);
+    window.addEventListener("pointerup", onUserUp);
 
     // the TradingView-style OHLC legend follows the crosshair
     const byTime = new Map(bars.map((b) => [b.time, b]));
@@ -12069,7 +12099,18 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       if (vpRange) chart.timeScale().unsubscribeVisibleLogicalRangeChange(vpRange);
       drawCleanupRef.current?.();
       drawCleanupRef.current = null;
-      viewRef.current = { id: viewId, n, range: chart.timeScale().getVisibleLogicalRange() };
+      box.removeEventListener("wheel", markManual);
+      box.removeEventListener("pointerdown", onUserDown);
+      window.removeEventListener("pointerup", onUserUp);
+      const ps = chart.priceScale("right");
+      viewRef.current = {
+        id: viewId,
+        n,
+        range: chart.timeScale().getVisibleLogicalRange(),
+        manual: isManual,
+        // a dragged price axis stops autoscaling; keep where it was put
+        price: isManual && !ps.options().autoScale ? ps.getVisibleRange() : null,
+      };
       seriesRef.current = null;
       volRef.current = null;
       pvRef.current = null;
@@ -12886,6 +12927,9 @@ function SmaugChart({
       return true;
     }
   });
+  // the trader moved the chart: a Reset button puts it back to the mode's layout
+  const [moved, setMoved] = useState(false);
+  const [resetSeq, setResetSeq] = useState(0);
   const toggleAutoScale = () => {
     setAutoScale((on) => {
       try {
@@ -13015,6 +13059,15 @@ function SmaugChart({
         >
           Auto
         </button>
+        {moved && (
+          <button
+            onClick={() => setResetSeq((n) => n + 1)}
+            title="You moved the chart, so it stays put as new candles arrive. Click to snap back to the newest bar and the scale above."
+            style={{ ...tbBtn, color: TH_CHART.axis, marginRight: 6 }}
+          >
+            ↺ Reset
+          </button>
+        )}
         {right}
       </div>
       {markerNotes.length > 0 && (
@@ -13055,6 +13108,8 @@ function SmaugChart({
           markers={markers}
           onPickTime={replay.cut == null ? null : (t) => t <= replay.cut && replay.jump(t)}
           fixed={!autoScale}
+          resetSeq={resetSeq}
+          onMoved={setMoved}
           drawings={drawings}
           tool={tool}
           onToolDone={() => setTool("cursor")}
