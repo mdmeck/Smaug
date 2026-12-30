@@ -10717,7 +10717,8 @@ const TH_CHART = {
   vpUpVa: "rgba(38, 166, 154, 0.22)",
   vpDownVa: "rgba(239, 83, 80, 0.22)",
   vpPoc: "#ff9800",
-  vpPocLine: "rgba(255, 152, 0, 0.55)", // the line itself, softer than the legend value
+  vpUpPoc: "rgba(38, 166, 154, 0.5)", // the POC row, brighter than the value area
+  vpDownPoc: "rgba(239, 83, 80, 0.5)",
   // the scan's profile levels (dPOC/cVAL...) and low-volume gaps: a quiet
   // blue, apart from the AI's and the plan's red/green
   pvLine: "rgba(169, 193, 220, 0.6)",
@@ -10909,19 +10910,13 @@ function thVolumeProfilePrimitive() {
           const inVa = k >= prof.vaLo && k <= prof.vaHi;
           const wUp = (prof.up[k] / prof.max) * maxW;
           const wDn = (prof.dn[k] / prof.max) * maxW;
-          ctx.fillStyle = inVa ? TH_CHART.vpUpVa : TH_CHART.vpUp;
+          // the POC row is marked by being brighter, not by a line across the
+          // candles (it repeated what the profile and readout already show)
+          const poc = k === prof.pocK;
+          ctx.fillStyle = poc ? TH_CHART.vpUpPoc : inVa ? TH_CHART.vpUpVa : TH_CHART.vpUp;
           ctx.fillRect(right - wUp - wDn, yTop, wUp, h);
-          ctx.fillStyle = inVa ? TH_CHART.vpDownVa : TH_CHART.vpDown;
+          ctx.fillStyle = poc ? TH_CHART.vpDownPoc : inVa ? TH_CHART.vpDownVa : TH_CHART.vpDown;
           ctx.fillRect(right - wDn, yTop, wDn, h);
-        }
-        const y = series.priceToCoordinate(prof.poc);
-        if (y != null) {
-          ctx.strokeStyle = TH_CHART.vpPocLine;
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.moveTo(0, Math.round(y) + 0.5);
-          ctx.lineTo(right, Math.round(y) + 0.5);
-          ctx.stroke();
         }
       });
     },
