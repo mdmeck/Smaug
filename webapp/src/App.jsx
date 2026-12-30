@@ -13002,56 +13002,108 @@ function LiveTag({ status, feed = "iex" }) {
 // indicators come from useChartPrefs() unless the caller passes tf/onTf and
 // inds/onToggleInd (Chart drives them from its keys and side list).
 // ---------- entry checklist ----------
-// The Scalping strategy's break → hold → retest read live off the 1m bars,
-// as a small box in the chart's lower right. A discipline checklist, not a
-// signal: the break & retest backtest found setups that pass every check do
-// no better than random (research/break_retest/). Thresholds are the
-// strategy's defaults (STRATEGY_SEEDS.scalping / midday_review.py); this is a
-// third reading of those rules, kept to the checklist's few items, so keep
-// it in step if the defaults change. Every input is causal, so it is honest
-// under replay too.
+// A break-and-retest checklist for the current candle, in the chart's lower
+// right. The level is the one nearest price; the side is the way price last
+// closed through it (broke up = long, broke down = short), which the trader
+// can flip. Every row answers "true right now?". A discipline checklist, not a
+// signal: the break & retest backtest found setups that pass every check do no
+// better than random (research/break_retest/). Thresholds are the Scalping
+// strategy's defaults (STRATEGY_SEEDS.scalping / midday_review.py), copied
+// here: keep them in step. Every input is causal, so it's honest in replay.
 const CK_TICKERS = new Set(["SPY"]); // SPY-first, like the model's signals
-const CK = { buf: 0.1, tol: 0.1, hold: 2, retestBars: 20, volZ: 1, merge: 0.1, rr: 2.5, recent: 30 };
+const CK = { buf: 0.1, tol: 0.1, near: 1, hold: 2, volZ: 1, merge: 0.1, rr: 2.5 };
 const CK_ITEMS = [
-  ["level", "Level", "A key level on the chart: your levels, the AI's, the scan's (PDH, PMH…) and the first 5m range (OR5)."],
-  ["break", "Break", "A 1m candle closed beyond the level by 0.1 × ATR(14, 1m)."],
-  ["hold", "Hold", "The next 2 candles didn't close back through it (by more than the buffer)."],
-  ["retest", "Retest", "Within 20 candles price came back to within 0.1 × ATR of the level and closed on the trade's side."],
-  ["vol", "Volume", "The break candle's volume is at least 1 standard deviation above the 20 candles before it."],
-  ["ema1", "1m EMAs", "1m EMA 9 on the trade's side of the 21."],
-  ["ema5", "5m EMAs", "5m EMA 9 on the trade's side of the 21 (last closed 5m candle)."],
-  ["vwap", "VWAP", "Price on the trade's side of session VWAP (from 9:30)."],
+  ["level", "At a level", "The current candle within 1 × ATR(14, 1m) of the nearest level: yours, the AI's, the scan's (PDH, PMH…) or the first 5m range (OR5)."],
+  ["break", "Broke it", "A closed 1m candle went through the level, beyond it by 0.1 × ATR, in the trade's direction."],
+  ["hold", "Held", "The 2 closes after the break didn't go back through the level (by more than the buffer)."],
+  ["retest", "Retesting now", "This candle is touching the level (within 0.1 × ATR) from the trade's side, without closing back through."],
+  ["vol", "Volume", "The last closed candle's volume at least 1 standard deviation above the 20 before it. The forming candle's live volume is IEX only (a few % of the market), so it isn't used."],
+  ["ema1", "1m EMA 9/21", "1m EMA 9 on the trade's side of the 21, with the current candle."],
+  ["ema5", "5m EMA 9/21", "5m EMA 9 on the trade's side of the 21, with the forming 5m candle."],
+  ["vwap", "VWAP side", "Price on the trade's side of session VWAP (from 9:30)."],
 ];
 
-function entryChecklist(rows, levels, cut) {
-  // closed 1m candles only: drop the forming minute and anything past replay
-  let r = (rows || []).filter((b) => b && b[4] != null && (cut == null || b[0] + 60 <= cut));
-  if (cut == null && r.length && r[r.length - 1][6] === LIVE_IEX) r = r.slice(0, -1);
+function entryChecklist(rows, levels, cut, sideWanted) {
+  const r = (rows || []).filter((b) => b && b[4] != null && (cut == null || b[0] <= cut));
   if (r.length < 30) return null;
-  const lastT = r[r.length - 1][0];
-  const day = etDateOf(lastT);
   const n = r.length;
+  const cur = n - 1; // the current candle: forming live, the replay's candle in replay
+  const day = etDateOf(r[cur][0]);
   const o = r.map((b) => b[1]);
   const h = r.map((b) => b[2]);
   const l = r.map((b) => b[3]);
   const c = r.map((b) => b[4]);
   const v = r.map((b) => b[5] || 0);
-  // ATR(14) Wilder, as midday_review.atr_series
   const atr = [];
   for (let i = 0; i < n; i++) {
     const pc = i ? c[i - 1] : c[0];
     const tr = Math.max(h[i] - l[i], Math.abs(h[i] - pc), Math.abs(l[i] - pc));
     atr.push(i ? atr[i - 1] + (tr - atr[i - 1]) / 14 : tr);
   }
-  const e9 = thEma(c, 9);
-  const e21 = thEma(c, 21);
-  // today's regular session
+  const a = atr[cur];
+  const px = c[cur];
   const rth = [];
   for (let i = 0; i < n; i++) {
     const m = liveEt(r[i][0]).mins;
     if (etDateOf(r[i][0]) === day && m >= 570 && m < 960) rth.push(i);
   }
-  // session VWAP and the last closed 5m candle's EMAs
+  // levels: the chart's plus OR5 once the first 5 minutes close; ones within
+  // 0.1 × ATR merge and keep every name
+  const lv = (levels || []).filter((x) => Number.isFinite(x.price)).map((x) => ({ ...x, from: 0 }));
+  if (rth.length >= 6) {
+    const f = rth.slice(0, 5);
+    lv.push({ price: Math.max(...f.map((i) => h[i])), name: "OR5H", from: f[4] + 1 });
+    lv.push({ price: Math.min(...f.map((i) => l[i])), name: "OR5L", from: f[4] + 1 });
+  }
+  const groups = [];
+  lv.sort((x, y) => x.price - y.price).forEach((x) => {
+    const g = groups[groups.length - 1];
+    if (g && x.price - g.last <= CK.merge * a) {
+      g.names.push(x.name);
+      g.sum += x.price;
+      g.k += 1;
+      g.last = x.price;
+      g.from = Math.max(g.from, x.from);
+    } else groups.push({ names: [x.name], sum: x.price, k: 1, last: x.price, from: x.from });
+  });
+  const L = groups.map((g) => ({ price: g.sum / g.k, name: [...new Set(g.names)].join(" · "), from: g.from }));
+  if (!L.length) return null;
+  const lev = L.reduce((best, x) => (Math.abs(x.price - px) < Math.abs(best.price - px) ? x : best));
+  const P = lev.price;
+  // the last closed candle that went through it, this session, either way
+  const breakOf = (s) => {
+    for (let k = rth.length - 1; k >= 1; k--) {
+      const i = rth[k];
+      if (i >= cur || i < lev.from) continue;
+      const buf = CK.buf * atr[i];
+      if (s * c[i] > s * P + buf && s * c[i - 1] <= s * P + buf) return i;
+    }
+    return null;
+  };
+  const up = breakOf(1);
+  const dn = breakOf(-1);
+  const auto = up == null && dn == null ? 0 : dn == null || (up != null && up > dn) ? 1 : -1;
+  const s = sideWanted || auto;
+  const out = { px, level: lev, dist: px - P, auto, side: s, checks: {}, notes: {} };
+  const ck = out.checks;
+  const nt = out.notes;
+  // measured from the nearer end of the current candle, so a wick into it counts
+  const gap = P >= l[cur] && P <= h[cur] ? 0 : Math.min(Math.abs(h[cur] - P), Math.abs(l[cur] - P));
+  ck.level = gap <= CK.near * a ? "ok" : "no";
+  nt.level = `${lev.name} ${P.toFixed(2)}`;
+  // trend rows read the current candle
+  const e9 = thEma(c, 9);
+  const e21 = thEma(c, 21);
+  const ema1 = e9[cur] - e21[cur];
+  const b5 = [];
+  r.forEach((b) => {
+    const t = b[0] - (b[0] % 300);
+    if (b5.length && b5[b5.length - 1][0] === t) b5[b5.length - 1][1] = b[4];
+    else b5.push([t, b[4]]);
+  });
+  const f9 = thEma(b5.map((x) => x[1]), 9);
+  const f21 = thEma(b5.map((x) => x[1]), 21);
+  const ema5 = b5.length >= 21 ? f9[b5.length - 1] - f21[b5.length - 1] : null;
   let pv = 0;
   let vv = 0;
   rth.forEach((i) => {
@@ -13059,116 +13111,45 @@ function entryChecklist(rows, levels, cut) {
     vv += v[i];
   });
   const vwap = vv > 0 ? pv / vv : null;
-  const b5 = [];
-  r.forEach((b) => {
-    const t = b[0] - (b[0] % 300);
-    if (b5.length && b5[b5.length - 1][0] === t) b5[b5.length - 1][1] = b[4];
-    else b5.push([t, b[4]]);
-  });
-  if (b5.length && b5[b5.length - 1][0] + 300 > lastT + 60) b5.pop(); // still forming
-  const f9 = thEma(b5.map((x) => x[1]), 9);
-  const f21 = thEma(b5.map((x) => x[1]), 21);
-  const ema5 = b5.length >= 21 ? f9[b5.length - 1] - f21[b5.length - 1] : null;
-  const ema1 = e9[n - 1] - e21[n - 1];
-  const px = c[n - 1];
-
-  // levels: the chart's plus OR5 high/low once the first 5 minutes close;
-  // ones within 0.1 × ATR merge and keep every name
-  const lv = (levels || []).filter((x) => Number.isFinite(x.price)).map((x) => ({ ...x, from: rth[0] ?? 0 }));
-  if (rth.length >= 5) {
-    const f = rth.slice(0, 5);
-    lv.push({ price: Math.max(...f.map((i) => h[i])), name: "OR5H", from: f[4] + 1 });
-    lv.push({ price: Math.min(...f.map((i) => l[i])), name: "OR5L", from: f[4] + 1 });
+  const lastClosed = cur - 1;
+  const prev = v.slice(Math.max(0, lastClosed - 20), lastClosed);
+  const mean = prev.reduce((x, y) => x + y, 0) / (prev.length || 1);
+  const sd = Math.sqrt(prev.reduce((x, y) => x + (y - mean) ** 2, 0) / (prev.length || 1));
+  const vz = sd > 0 ? (v[lastClosed] - mean) / sd : null;
+  nt.vol = mean > 0 ? `${(v[lastClosed] / mean).toFixed(1)}× avg` : null;
+  nt.ema1 = ema1 > 0 ? "9 > 21" : "9 < 21";
+  nt.ema5 = ema5 == null ? null : ema5 > 0 ? "9 > 21" : "9 < 21";
+  nt.vwap = vwap == null ? null : vwap.toFixed(2);
+  if (!s) {
+    // no direction yet: the side rows wait for a break
+    ["break", "hold", "retest", "vol", "ema1", "ema5", "vwap"].forEach((k) => (ck[k] = "na"));
+    return out;
   }
-  const tol0 = CK.merge * atr[n - 1];
-  const merged = [];
-  lv.sort((a, b) => a.price - b.price).forEach((x) => {
-    const g = merged[merged.length - 1];
-    if (g && x.price - g.last <= tol0) {
-      g.names.push(x.name);
-      g.sum += x.price;
-      g.k += 1;
-      g.last = x.price;
-      g.from = Math.max(g.from, x.from);
-    } else merged.push({ names: [x.name], sum: x.price, k: 1, last: x.price, from: x.from });
-  });
-  const L = merged.map((g) => ({ price: g.sum / g.k, name: [...new Set(g.names)].join(" · "), from: g.from }));
-
-  // the latest break of any level in today's session, either side
-  let best = null;
-  if (rth.length > 1) {
-    L.forEach((lev) => {
-      [1, -1].forEach((s) => {
-        const P = s * lev.price;
-        for (let k = 1; k < rth.length; k++) {
-          const i = rth[k];
-          if (i < lev.from) continue;
-          const buf = CK.buf * atr[i];
-          if (s * c[i] > P + buf && s * c[i - 1] <= P + buf && (!best || i > best.b)) best = { lev, s, b: i };
-        }
-      });
-    });
+  const b = s > 0 ? up : dn;
+  ck.break = b == null ? "no" : "ok";
+  if (b != null) nt.break = cur - b === 1 ? "last candle" : `${cur - b} candles ago`;
+  if (b == null) ck.hold = "na";
+  else {
+    const after = [];
+    for (let i = b + 1; i < cur && after.length < CK.hold; i++) after.push(i);
+    const failed = after.some((i) => s * c[i] < s * P - CK.buf * atr[i]);
+    ck.hold = failed ? "no" : after.length < CK.hold ? "wait" : "ok";
   }
-  const res = { px, vwap, ema1, ema5, nearest: null, setup: null };
-  if (!best || n - 1 - best.b > CK.recent) {
-    // nothing live: the nearest level above and below
-    const above = L.filter((x) => x.price > px).sort((a, b) => a.price - b.price)[0];
-    const below = L.filter((x) => x.price <= px).sort((a, b) => b.price - a.price)[0];
-    res.nearest = { above, below };
-    return res;
+  const near = s > 0 ? l[cur] : -h[cur];
+  // reaches the level (or dips through it) and isn't closing back through
+  const touching = near <= s * P + CK.tol * a && s * c[cur] >= s * P - CK.buf * a;
+  ck.retest = b != null && touching ? "ok" : "no";
+  ck.vol = vz == null ? "na" : vz >= CK.volZ ? "ok" : "no";
+  ck.ema1 = s * ema1 > 0 ? "ok" : "no";
+  ck.ema5 = ema5 == null ? "na" : s * ema5 > 0 ? "ok" : "no";
+  ck.vwap = vwap == null ? "na" : s * (px - vwap) > 0 ? "ok" : "no";
+  if (["level", "break", "hold", "retest"].every((k) => ck[k] === "ok")) {
+    const buf = CK.buf * atr[b];
+    const stop = s > 0 ? Math.min(l[cur], P - buf) : Math.max(h[cur], P + buf);
+    const R = Math.abs(px - stop);
+    out.plan = { entry: px, stop, target: px + s * CK.rr * R, R };
   }
-  const { lev, s, b } = best;
-  const P = s * lev.price;
-  const buf = CK.buf * atr[b];
-  let hold = "wait";
-  let retest = "wait";
-  let ri = null;
-  for (let i = b + 1; i < n; i++) {
-    if (s * c[i] < P - CK.buf * atr[i]) {
-      if (i - b <= CK.hold) hold = "no";
-      if (retest === "wait") retest = "no";
-      break;
-    }
-    if (i - b === CK.hold && hold === "wait") hold = "ok";
-    if (retest === "wait" && i - b <= CK.retestBars) {
-      const near = s > 0 ? l[i] : -h[i];
-      if (Math.abs(near - P) <= CK.tol * atr[i] && s * c[i] > P) {
-        retest = "ok";
-        ri = i;
-      }
-    }
-    if (retest === "wait" && i - b > CK.retestBars) retest = "no";
-  }
-  const prev = v.slice(Math.max(0, b - 20), b);
-  const mean = prev.reduce((a, x) => a + x, 0) / (prev.length || 1);
-  const sd = Math.sqrt(prev.reduce((a, x) => a + (x - mean) ** 2, 0) / (prev.length || 1));
-  const vz = sd > 0 ? (v[b] - mean) / sd : null;
-  let plan = null;
-  if (ri != null) {
-    const entry = c[ri];
-    const stop = s > 0 ? Math.min(l[ri], lev.price - buf) : Math.max(h[ri], lev.price + buf);
-    const R = Math.abs(entry - stop);
-    plan = { entry, stop, target: entry + s * CK.rr * R, R };
-  }
-  res.setup = {
-    side: s > 0 ? "Long" : "Short",
-    level: lev,
-    breakAt: r[b][0],
-    ago: n - 1 - b,
-    checks: {
-      level: "ok",
-      break: "ok",
-      hold,
-      retest,
-      vol: vz == null ? "wait" : vz >= CK.volZ ? "ok" : "no",
-      ema1: s * ema1 > 0 ? "ok" : "no",
-      ema5: ema5 == null ? "wait" : s * ema5 > 0 ? "ok" : "no",
-      vwap: vwap == null ? "wait" : s * (px - vwap) > 0 ? "ok" : "no",
-    },
-    vz,
-    plan,
-  };
-  return res;
+  return out;
 }
 
 // the chart's levels for the checklist: yours, the AI's, and the scan's named ones
@@ -13209,33 +13190,45 @@ function EntryChecklist({ rows, levels, cut }) {
       }
       return !x;
     });
-  const ck = useMemo(() => entryChecklist(rows, levels, cut), [rows, levels, cut]);
+  // the trader's side, kept only while the level stays the same
+  const [pick, setPick] = useState(null); // {level, side}
+  const first = useMemo(() => entryChecklist(rows, levels, cut, 0), [rows, levels, cut]);
+  const levelKey = first ? first.level.price.toFixed(2) : null;
+  const wanted = pick && pick.level === levelKey ? pick.side : 0;
+  const ck = useMemo(() => (wanted ? entryChecklist(rows, levels, cut, wanted) : first), [first, wanted, rows, levels, cut]);
   if (!ck) return null;
-  const st = ck.setup;
-  const count = st ? Object.values(st.checks).filter((x) => x === "ok").length : null;
-  const mark = { ok: ["✓", TH_CHART.up], no: ["✗", TH_CHART.down], wait: ["–", TH_CHART.axis] };
-  const f2 = (x) => (x == null ? "—" : x.toFixed(2));
-  const trend = (d) => (d == null ? "—" : d > 0 ? "▲ up" : "▼ down");
-  const row = (k, label, tip, state, note) => {
-    const [m, col] = mark[state] || mark.wait;
-    return (
-      <div key={k} title={tip} style={{ display: "flex", gap: 7, alignItems: "baseline", cursor: "help" }}>
-        <span style={{ width: 10, color: col, fontWeight: 700 }}>{m}</span>
-        <span style={{ color: TH_CHART.text }}>{label}</span>
-        {note && <span style={{ marginLeft: "auto", color: TH_CHART.axis, fontVariantNumeric: "tabular-nums" }}>{note}</span>}
-      </div>
-    );
+  const s = ck.side;
+  const flip = (e) => {
+    e.stopPropagation();
+    const next = s > 0 ? -1 : 1;
+    setPick(next === ck.auto ? null : { level: levelKey, side: next });
   };
-  const notes = st
-    ? {
-        level: `${st.level.name} ${f2(st.level.price)}`,
-        break: st.ago === 0 ? "last bar" : `${st.ago} bars ago`,
-        vol: st.vz == null ? null : `z ${st.vz.toFixed(1)}`,
-        ema1: trend(ck.ema1),
-        ema5: trend(ck.ema5),
-        vwap: ck.vwap == null ? null : f2(ck.vwap),
+  const count = Object.values(ck.checks).filter((x) => x === "ok").length;
+  const box = { ok: ["☑", TH_CHART.up], no: ["☐", TH_CHART.text], wait: ["☐", TH_CHART.axis], na: ["–", TH_CHART.axis] };
+  const f2 = (x) => (x == null ? "—" : x.toFixed(2));
+  const sideBtn = (
+    <button
+      onClick={flip}
+      title={
+        ck.auto
+          ? `${ck.auto > 0 ? "Long" : "Short"} because price last closed ${ck.auto > 0 ? "up" : "down"} through this level. Click to check the other side${pick ? " (now flipped by you; click again for automatic)" : ""}.`
+          : "No close through this level yet. Click to check a side anyway."
       }
-    : {};
+      style={{
+        border: `1px solid ${TH_CHART.edge}`,
+        background: "transparent",
+        borderRadius: 4,
+        padding: "0 6px",
+        font: "inherit",
+        fontWeight: 600,
+        cursor: "pointer",
+        color: s > 0 ? TH_CHART.up : s < 0 ? TH_CHART.down : TH_CHART.axis,
+      }}
+    >
+      {s > 0 ? "Long" : s < 0 ? "Short" : "Watching"}
+      {pick && wanted ? " *" : ""}
+    </button>
+  );
   return (
     <div
       style={{
@@ -13243,64 +13236,55 @@ function EntryChecklist({ rows, levels, cut }) {
         right: 78,
         bottom: 38,
         zIndex: 3,
-        width: open ? 222 : "auto",
+        width: open ? 236 : "auto",
         padding: open ? "7px 10px 8px" : "4px 9px",
-        background: "rgba(26, 27, 31, 0.88)",
+        background: "rgba(26, 27, 31, 0.9)",
         border: `1px solid ${TH_CHART.edge}`,
         borderRadius: 6,
-        font: `12px/1.6 ${TH_CHART.font}`,
+        font: `12px/1.65 ${TH_CHART.font}`,
         color: TH_CHART.text,
       }}
     >
-      <div onClick={toggle} style={{ display: "flex", alignItems: "baseline", gap: 6, cursor: "pointer", userSelect: "none" }}>
-        <span style={{ color: TH_CHART.sel, fontWeight: 600 }}>Entry</span>
-        {st && (
-          <span style={{ color: st.side === "Long" ? TH_CHART.up : TH_CHART.down, fontWeight: 600 }}>{st.side}</span>
-        )}
-        {st && <span style={{ color: TH_CHART.axis }}>{count}/{CK_ITEMS.length}</span>}
-        {!st && <span style={{ color: TH_CHART.axis }}>no break</span>}
-        <span style={{ marginLeft: "auto", color: TH_CHART.axis, paddingLeft: 8 }}>{open ? "▾" : "▸"}</span>
+      <div onClick={toggle} style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", userSelect: "none" }}>
+        {sideBtn}
+        <span style={{ color: TH_CHART.sel, whiteSpace: "nowrap" }}>
+          @ {ck.level.name} {f2(ck.level.price)}
+        </span>
+        <span style={{ marginLeft: "auto", color: TH_CHART.axis, paddingLeft: 6, whiteSpace: "nowrap" }}>
+          {count}/{CK_ITEMS.length} {open ? "▾" : "▸"}
+        </span>
       </div>
-      {open && st && (
-        <div style={{ marginTop: 3 }}>
-          {CK_ITEMS.map(([k, label, tip]) => row(k, label, tip, st.checks[k], notes[k]))}
+      {open && (
+        <div style={{ marginTop: 4 }}>
+          {CK_ITEMS.map(([k, label, tip]) => {
+            const st = ck.checks[k] || "na";
+            const [m, col] = box[st];
+            const note = k === "level" ? `${ck.dist >= 0 ? "+" : ""}${ck.dist.toFixed(2)}` : ck.notes[k];
+            return (
+              <div key={k} title={tip} style={{ display: "flex", gap: 7, alignItems: "baseline", cursor: "help" }}>
+                <span style={{ width: 13, color: col, fontSize: 14, lineHeight: 1 }}>{m}</span>
+                <span style={{ color: st === "ok" ? TH_CHART.sel : st === "na" ? TH_CHART.axis : TH_CHART.text }}>{label}</span>
+                {note && st !== "na" && (
+                  <span style={{ marginLeft: "auto", color: TH_CHART.axis, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{note}</span>
+                )}
+              </div>
+            );
+          })}
           <div
-            title="Stop beyond the retest candle (or the level by the buffer), whichever is further; target at 2.5R. Prices are the stock, not the option."
+            title="Stop beyond this candle (or the level by the buffer), whichever is further; target at 2.5R. Prices are the stock, not the option."
             style={{ marginTop: 5, paddingTop: 5, borderTop: `1px solid ${TH_CHART.edge}`, fontVariantNumeric: "tabular-nums", cursor: "help" }}
           >
-            {st.plan ? (
+            {ck.plan ? (
               <>
-                <div>
-                  <span style={{ color: TH_CHART.axis }}>Stop </span>
-                  <span style={{ color: TH_CHART.down }}>{f2(st.plan.stop)}</span>
-                  <span style={{ color: TH_CHART.axis }}> · Target </span>
-                  <span style={{ color: TH_CHART.up }}>{f2(st.plan.target)}</span>
-                </div>
-                <div style={{ color: TH_CHART.axis }}>
-                  entry {f2(st.plan.entry)} · risk ${st.plan.R.toFixed(2)} · {CK.rr}R
-                </div>
+                <span style={{ color: TH_CHART.axis }}>Stop </span>
+                <span style={{ color: TH_CHART.down }}>{f2(ck.plan.stop)}</span>
+                <span style={{ color: TH_CHART.axis }}> · Target </span>
+                <span style={{ color: TH_CHART.up }}>{f2(ck.plan.target)}</span>
+                <div style={{ color: TH_CHART.axis }}>risk ${ck.plan.R.toFixed(2)} · {CK.rr}R</div>
               </>
             ) : (
-              <span style={{ color: TH_CHART.axis }}>Stop and target once it retests</span>
+              <span style={{ color: TH_CHART.axis }}>{s ? "Stop and target when the first 4 are checked" : "Waiting for a close through the level"}</span>
             )}
-          </div>
-        </div>
-      )}
-      {open && !st && (
-        <div style={{ marginTop: 3, color: TH_CHART.axis, fontVariantNumeric: "tabular-nums" }}>
-          {[ck.nearest?.above, ck.nearest?.below].filter(Boolean).map((x, k) => (
-            <div key={k} style={{ display: "flex", gap: 8 }}>
-              <span>{k === 0 && ck.nearest.above ? "Above" : "Below"}</span>
-              <span style={{ color: TH_CHART.text }}>{x.name}</span>
-              <span style={{ marginLeft: "auto" }}>
-                {f2(x.price)} ({x.price - ck.px >= 0 ? "+" : ""}
-                {(x.price - ck.px).toFixed(2)})
-              </span>
-            </div>
-          ))}
-          <div style={{ display: "flex", gap: 8 }}>
-            <span>EMAs</span>
-            <span style={{ marginLeft: "auto" }}>1m {trend(ck.ema1)} · 5m {trend(ck.ema5)}</span>
           </div>
         </div>
       )}

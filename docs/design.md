@@ -247,11 +247,15 @@ charts the trader already uses. Conventions:
   back, and a "↺ Reset" button appears beside Auto to return to the mode's
   layout. Switching ticker, timeframe or Auto starts fresh.
 - SPY's intraday charts have an **Entry** checklist in the lower right
-  (`EntryChecklist`): the latest break of a chart level today, then hold,
-  retest, break volume, 1m/5m EMAs and VWAP as ✓ / ✗ / –, with the stop and
-  2.5R target once it retests; with no recent break, the nearest level above
-  and below. Click the header to collapse it to the count. Time-of-day and
-  news are not on it (news belongs in a strip at the top). It is a discipline
+  (`EntryChecklist`), read off the current candle and updated with it: the
+  level nearest price, and the side from the way price last closed through
+  it (broke up = Long, down = Short; "Watching" before any close through;
+  the trader can click the side to flip it until the level changes). The
+  same 8 rows always show as ☑ / ☐ (– when they don't apply yet): At a
+  level, Broke it, Held, Retesting now, Volume (last closed candle: the
+  forming one's live volume is IEX only), 1m and 5m EMA 9/21, VWAP side.
+  Stop and 2.5R target appear once the first 4 are checked. Click the header
+  to collapse it. Time-of-day and news aren't on it. It is a discipline
   checklist, not a signal: passing every check showed no edge in the
   backtest.
 - Volume is an indicator toggle (`vol`), on by default. The visible-range
