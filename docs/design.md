@@ -232,8 +232,9 @@ charts the trader already uses. Conventions:
 - EMA 9/21 take the trend's color (green while the 9 is above the 21, red
   below), the 21 fainter, at 1px. A single blue was tried and dropped: it hid
   the bias.
-- The visible-range profile's POC line is 1px and muted (`vpPocLine`); the
-  legend value keeps the full orange.
+- The visible-range profile has no POC line across the chart (it was
+  distracting and repeated the profile); the POC row is drawn brighter
+  (`vpUpPoc`/`vpDownPoc`) and the readout shows its price in orange.
 - Candles sit under indicator lines and levels, as in TradingView.
 - Auto stretches the price axis so the latest price is at least ~20% from the
   top and bottom (nearby levels stay visible). Dragging the chart frees the
