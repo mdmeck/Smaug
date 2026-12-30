@@ -11172,7 +11172,12 @@ function thDrawingsPrimitive(state) {
           } else if (d.kind === "brush") {
             ctx.lineJoin = "round";
             ctx.lineCap = "round";
-            xy.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)));
+            // smoothed: a curve through the midpoints, each sample a control point
+            ctx.moveTo(xy[0].x, xy[0].y);
+            for (let i = 1; i < xy.length - 1; i++) {
+              ctx.quadraticCurveTo(xy[i].x, xy[i].y, (xy[i].x + xy[i + 1].x) / 2, (xy[i].y + xy[i + 1].y) / 2);
+            }
+            ctx.lineTo(xy[xy.length - 1].x, xy[xy.length - 1].y);
             ctx.stroke();
           } else if (d.kind === "rect") {
             const x = Math.min(xy[0].x, xy[1].x);
@@ -11967,7 +11972,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
             const last = p_.pts[p_.pts.length - 1];
             const lx = conv.x(last.t);
             const ly = conv.y(last.p);
-            if (lx == null || ly == null || Math.hypot(lx - at.x, ly - at.y) > 2) p_.pts = [...p_.pts, pt];
+            if (lx == null || ly == null || Math.hypot(lx - at.x, ly - at.y) > 5) p_.pts = [...p_.pts, pt]; // 5px apart: hand jitter under that is dropped
           } else p_.pts = drawPlace(p_.kind, p_.pts, pt);
           return prim.redraw();
         }
