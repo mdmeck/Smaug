@@ -171,8 +171,9 @@ Each rule is a switch, an inline-editable line and optional parameter chips
 hiding: it's still part of the record. Unsaved seeds say DRAFT · NOT SAVED.
 
 **Volume-profile levels.** The scan's fixed profile levels (prior-day
-dPOC/dVAH/dVAL, 10-session cPOC/cVAH/cVAL) are drawn on every chart as thin
-dotted lines in a quiet blue (`TH_CHART.pvLine`), labeled at the left edge.
+dPOC/dVAH/dVAL, 10-session cPOC/cVAH/cVAL) are drawn, when the Volume Profile
+indicator is on (they cluttered every chart, and the project's study found them
+no better than placebo), as thin dotted lines in a quiet blue (`TH_CHART.pvLine`), labeled at the left edge.
 Labels near the top start at x=330 to clear the OHLC/VRVP readout. The
 composite's low-volume gaps are faint blue bands labeled THIN lo–hi. Blue keeps
 them apart from the plan's and AI's red/green and the AI's purple tag. A plan or
@@ -221,13 +222,16 @@ over `ThLevelsChart`. Don't build another chart; pass `right`, `title`,
 a third palette alongside `B` and `T` on purpose: it should look like the
 charts the trader already uses. Conventions:
 
-- AI levels dashed, the trader's levels solid. Lines are bold only on 1m, 5m
-  and 15m; on longer timeframes they're thin, or they swamp the candles. No
-  line titles on the chart (they spilled over candles); prices sit on the
-  axis.
-- Pre- and post-market are a faint blue band (`extShade`).
-- EMA 9/21 both take the trend's color: green while the 9 is above the 21,
-  red below; the 21 at half strength.
+- Kept quiet on purpose (Dec 2026, "really busy"): no grid, no last-price line
+  across the chart (the price is the axis label), 1px indicator lines.
+- AI levels are faint 1px dashed guides (a touch stronger on 1m/5m/15m); the
+  trader's levels are solid. No line titles on the chart (they spilled over
+  candles); prices sit on the axis.
+- Pre- and post-market are one solid faint blue band per stretch (`extShade`,
+  a primitive: a histogram per bar left stripes).
+- EMA 9/21 are one blue, the 21 fainter. They used to take the trend's color,
+  which flipped often enough to add noise.
+- Candles sit under indicator lines and levels, as in TradingView.
 - Timeframe and indicators are remembered and shared across pages
   (`useChartPrefs`). Starting windows: 52 weekly bars, 75 daily, a week on 1h.
 - Intraday bars go through `cleanPrints()`, which clamps bad after-hours
