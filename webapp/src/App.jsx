@@ -13531,21 +13531,23 @@ function EntryChecklist({ ticker, rows, levels, cut, docked = false }) {
             return rowEl(k, label, tip, m, col, st === "ok" ? TH_CHART.sel : st === "na" ? TH_CHART.axis : TH_CHART.text, note);
           })}
           <div
-            title="Stop beyond this candle (or the level by the buffer), whichever is further; target at 2.5R. Prices are the stock, not the option."
+            title="If you entered now: stop beyond this candle (or the level by the buffer), whichever is further; target at 2.5R. Greyed until the setup (rows 1–4) is complete. Prices are the stock, not the option."
             style={{ marginTop: 5, paddingTop: 5, borderTop: `1px solid ${TH_CHART.edge}`, fontVariantNumeric: "tabular-nums" }}
           >
-            {ck.ready ? (
-              <>
+            {s ? (
+              // always shown once there's a side: what entering now would risk.
+              // Greyed until rows 1–4 (the setup) are all checked.
+              <div style={{ opacity: ck.ready ? 1 : 0.55 }}>
                 <span style={{ color: TH_CHART.axis }}>Stop </span>
-                <span style={{ color: TH_CHART.down }}>{f2(ck.plan.stop)}</span>
+                <span style={{ color: ck.ready ? TH_CHART.down : TH_CHART.text }}>{f2(ck.plan.stop)}</span>
                 <span style={{ color: TH_CHART.axis }}> · Target </span>
-                <span style={{ color: TH_CHART.up }}>{f2(ck.plan.target)}</span>
-                <div style={{ color: TH_CHART.axis }}>risk ${ck.plan.R.toFixed(2)} · {CK.rr}R</div>
-              </>
+                <span style={{ color: ck.ready ? TH_CHART.up : TH_CHART.text }}>{f2(ck.plan.target)}</span>
+                <div style={{ color: TH_CHART.axis }}>
+                  risk ${ck.plan.R.toFixed(2)} · {CK.rr}R{ck.ready ? "" : " · if you entered now"}
+                </div>
+              </div>
             ) : (
-              <span style={{ color: TH_CHART.axis }}>
-                {s ? "Stop and target appear once the setup is complete (rows 1–4)" : "Waiting for a close through the level"}
-              </span>
+              <span style={{ color: TH_CHART.axis }}>Stop and target show once price closes through the level</span>
             )}
           </div>
           {s !== 0 && (
