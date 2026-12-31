@@ -250,7 +250,12 @@ charts the trader already uses. Conventions:
   day's red-folder (high-impact) econ prints from the latest
   `daily_briefs.econ`, time in red, amber "in Nm" within 30 minutes, red
   within 5, dimmed once past; and this ticker's earnings on the right when
-  they're within a week (scan's `next_earnings`, slot from the brief).
+  they're within a week (scan's `next_earnings`, slot from the brief), the
+  date dimmed when further out. The Chart header no longer carries it.
+- The Chart slide's header is one line: ticker, price and day picker on the
+  left, the plan's levels (Trend, Takeover, Support │ price │ Resistance,
+  AI over YOU) beside them, wrapping under on a narrow window; then one row
+  for the read: yours, the AI's (full on hover) and USE AI ↓.
 - Every ticker's intraday chart has an **Entry** checklist (SPY-only at
   first; that hid it on a reload, which opens the first ticker) (`EntryChecklist`). On
   the Chart and Review pages it sits at the top of the right-hand panel,
