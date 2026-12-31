@@ -1,0 +1,60 @@
+name: Retest candle backtest
+
+# Read-only research job (research/break_retest/CANDLE.md). It gets no Supabase
+# secrets. Years are split across jobs to finish sooner.
+on:
+  push:
+    branches: [claude/br-candle-backtest]
+    paths: ["research/break_retest/candle.py", ".github/workflows/br-candle-backtest.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      matrix:
+        years: ["2016 2017", "2018 2019", "2020 2021", "2022 2023"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pandas numpy requests
+      - run: python -m research.break_retest.candle --selftest
+      - name: Backtest
+        env:
+          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
+          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
+        run: python -u -m research.break_retest.candle --years ${{ matrix.years }} --out out
+      - id: name
+        run: echo "n=$(echo '${{ matrix.years }}' | tr ' ' '-')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ steps.name.outputs.n }}
+          path: out
+  report:
+    needs: run
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pandas numpy requests
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - run: |
+          python -m research.break_retest.candle --report out
+          cat out/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: report
+          path: out/report.md
