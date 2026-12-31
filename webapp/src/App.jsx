@@ -12477,8 +12477,9 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
 // The same AI / YOU split as the Watchlist panel, so a suggestion never looks
 // like something you entered. USE AI ↓ copies the AI row into your empty fields.
 const PS_H = { group: 15, sub: 15, ai: 26, you: 30 }; // fixed row heights keep every column aligned
+const PS_W = { num: 60, trend: 78 }; // narrow enough to sit beside the ticker on one line
 function ThPlanStrip(props) {
-  const { item, snap, aiRead } = props;
+  const { item, snap, aiRead, head } = props;
   const { draft, set, commit, fill, sugg, status, statusText, statusColor } = useThDraft(props);
   const price = snap && !snap.error ? snap.price : null;
   const sub = (label) => (
@@ -12508,7 +12509,7 @@ function ThPlanStrip(props) {
   const num = (f, label, color) => (
     <div key={f} style={{ display: "flex", flexDirection: "column" }}>
       {sub(label)}
-      {aiBox(f, 66, sugg[f] || null)}
+      {aiBox(f, PS_W.num, sugg[f] || null)}
       <input
         value={draft[f]}
         onChange={(e) => set(f, e.target.value)}
@@ -12519,7 +12520,7 @@ function ThPlanStrip(props) {
         aria-label={`${item.ticker} ${f}`}
         style={{
           ...thInput,
-          width: 66,
+          width: PS_W.num,
           height: PS_H.you,
           padding: "4px 4px",
           textAlign: "right",
@@ -12535,14 +12536,14 @@ function ThPlanStrip(props) {
     return (
       <div key={f} style={{ display: "flex", flexDirection: "column" }}>
         {sub(label)}
-        {aiBox(f, 92, ai ? <span style={{ color: TH_TREND_COLOR[ai] }}>{thTrendLabel(ai)}</span> : null)}
+        {aiBox(f, PS_W.trend, ai ? <span style={{ color: TH_TREND_COLOR[ai] }}>{thTrendLabel(ai)}</span> : null)}
         <select
           value={v}
           onChange={(e) => commit(f, e.target.value)}
           aria-label={`${item.ticker} ${label} trend`}
           style={{
             ...thInput,
-            width: 92,
+            width: PS_W.trend,
             height: PS_H.you,
             padding: "4px 4px",
             cursor: "pointer",
@@ -12588,78 +12589,77 @@ function ThPlanStrip(props) {
     </div>
   );
   return (
-    <div style={{ display: "flex", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
-      {rowTags}
-      {group("TREND", B.faint, B.sunken, [trend("htf_trend", "HTF"), trend("ltf_trend", "LTF")])}
-      {group("TAKEOVER", B.faint, B.sunken, [num("bull_takeover", "BULL", B.green), num("bear_takeover", "BEAR", B.red)])}
-      {group("SUPPORT", B.green, WASH_SUPPORT, [num("s3", "S3"), num("s2", "S2"), num("s1", "S1")])}
-      <div style={{ display: "flex", flexDirection: "column", gap: 2 }} title="The scan's price this morning">
-        <span style={{ height: PS_H.group }} />
-        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", padding: "3px 0 5px" }}>
-          <span style={{ ...eyebrow(B.dim, 9), height: PS_H.sub, display: "flex", alignItems: "center" }}>PRICE</span>
-          <span
-            style={{
-              height: PS_H.ai + PS_H.you,
-              display: "flex",
-              alignItems: "center",
-              color: B.ink,
-              fontWeight: 700,
-              fontSize: 13.5,
-              padding: "0 2px",
-              fontVariantNumeric: "tabular-nums",
-            }}
-          >
-            {price != null ? wlMoney(price) : "—"}
-          </span>
+    <div>
+      <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: "10px 24px", flexWrap: "wrap" }}>
+        {head}
+        <div style={{ display: "flex", alignItems: "flex-start", gap: 10, flexWrap: "wrap" }}>
+          {rowTags}
+          {group("TREND", B.faint, B.sunken, [trend("htf_trend", "HTF"), trend("ltf_trend", "LTF")])}
+          {group("TAKEOVER", B.faint, B.sunken, [num("bull_takeover", "BULL", B.green), num("bear_takeover", "BEAR", B.red)])}
+          {group("SUPPORT", B.green, WASH_SUPPORT, [num("s3", "S3"), num("s2", "S2"), num("s1", "S1")])}
+          <div style={{ display: "flex", flexDirection: "column", gap: 2 }} title="The scan's price this morning">
+            <span style={{ height: PS_H.group }} />
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", padding: "3px 0 5px" }}>
+              <span style={{ ...eyebrow(B.dim, 9), height: PS_H.sub, display: "flex", alignItems: "center" }}>PRICE</span>
+              <span
+                style={{
+                  height: PS_H.ai + PS_H.you,
+                  display: "flex",
+                  alignItems: "center",
+                  color: B.ink,
+                  fontWeight: 700,
+                  fontSize: 13.5,
+                  padding: "0 2px",
+                  fontVariantNumeric: "tabular-nums",
+                }}
+              >
+                {price != null ? wlMoney(price) : "—"}
+              </span>
+            </div>
+          </div>
+          {group("RESISTANCE", B.red, WASH_RESIST, [num("r1", "R1"), num("r2", "R2"), num("r3", "R3")])}
+
         </div>
       </div>
-      {group("RESISTANCE", B.red, WASH_RESIST, [num("r1", "R1"), num("r2", "R2"), num("r3", "R3")])}
-      <div style={{ flex: "1 1 220px", minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
-        {groupLabel("YOUR READ", B.amber, 4)}
-        <div style={{ display: "flex", flexDirection: "column", minWidth: 0, padding: "3px 0 5px" }}>
-          <span style={{ height: PS_H.sub }} />
-          <div style={{ height: PS_H.ai, display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 10 }}>
-            {/* the AI's read, in the AI row like its other values; full text on hover */}
-            <span
-              title={aiRead || undefined}
-              style={{
-                flex: 1,
-                minWidth: 0,
-                padding: "0 4px",
-                fontSize: 13,
-                color: aiRead ? B.muted : B.ghost,
-                whiteSpace: "nowrap",
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                cursor: aiRead ? "help" : "default",
-              }}
-            >
-              {aiRead || "—"}
-            </span>
-            <button
-              onClick={fill}
-              disabled={!sugg.source}
-              title={sugg.source ? "Copy the AI row into your empty fields" : "No scan for this ticker yet"}
-              style={{ ...wbBtn, opacity: sugg.source ? 1 : 0.4 }}
-            >
-              USE AI ↓
-            </button>
-          </div>
-          <div style={{ height: PS_H.you, display: "flex", alignItems: "center", gap: 10 }}>
-            <input
-              value={draft.notes}
-              onChange={(e) => set("notes", e.target.value)}
-              onBlur={(e) => commit("notes", e.target.value)}
-              placeholder="What you're watching for"
-              className="th-in"
-              aria-label={`${item.ticker} notes`}
-              style={{ ...thInput, flex: 1, minWidth: 0, height: PS_H.you, padding: "4px 4px" }}
-            />
-            <span title={status} style={{ ...eyebrow(statusColor, 9.5), whiteSpace: "nowrap" }}>
-              {statusText}
-            </span>
-          </div>
-        </div>
+      {/* the read: yours to type, the AI's beside it (full text on hover) */}
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, minWidth: 0 }}>
+        <span style={{ ...eyebrow(B.amber, 9.5), whiteSpace: "nowrap" }}>YOUR READ</span>
+        <input
+          value={draft.notes}
+          onChange={(e) => set("notes", e.target.value)}
+          onBlur={(e) => commit("notes", e.target.value)}
+          placeholder="What you're watching for"
+          className="th-in"
+          aria-label={`${item.ticker} notes`}
+          style={{ ...thInput, flex: "1 1 0", minWidth: 120, height: PS_H.you, padding: "4px 4px" }}
+        />
+        <span title={status} style={{ ...eyebrow(statusColor, 9.5), whiteSpace: "nowrap" }}>
+          {statusText}
+        </span>
+        <span style={{ ...eyebrow(B.purple, 9.5), whiteSpace: "nowrap", marginLeft: 6 }}>AI</span>
+        <span
+          title={aiRead || undefined}
+          style={{
+            flex: "1 1 0",
+            minWidth: 0,
+            fontSize: 13,
+            color: aiRead ? B.muted : B.ghost,
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            cursor: aiRead ? "help" : "default",
+          }}
+        >
+          {aiRead || "—"}
+        </span>
+        <button
+          onClick={fill}
+          disabled={!sugg.source}
+          title={sugg.source ? "Copy the AI row into your empty fields" : "No scan for this ticker yet"}
+          style={{ ...wbBtn, opacity: sugg.source ? 1 : 0.4 }}
+        >
+          USE AI ↓
+        </button>
       </div>
     </div>
   );
@@ -13561,6 +13561,11 @@ function NewsStrip({ ticker, snap, focusDate }) {
       ) : (
         <span>No red-folder events {day === today ? "today" : "this day"}</span>
       )}
+      {er && !erSoon && erDays > 0 && (
+        <span title={`${ticker}'s next earnings (from the morning scan)`} style={{ marginLeft: "auto", cursor: "help" }}>
+          💸 earnings {dayLabel(er)}
+        </span>
+      )}
       {erSoon && (
         <span
           title={`${ticker} reports ${dayLabel(er)}: options carry the report's IV`}
@@ -14432,38 +14437,30 @@ function WatchlistSlides({ dayPicker, onReview }) {
           boxShadow: "0 18px 40px -24px rgba(0,0,0,0.85)",
         }}
       >
-        {/* slide header */}
-        <div style={{ display: "flex", alignItems: "flex-start", gap: 18, padding: "16px 20px 12px", flexWrap: "wrap" }}>
-          <div>
-            <div style={{ display: "flex", alignItems: "baseline", gap: 12 }}>
-              <span style={{ fontSize: 30, fontWeight: 800, color: B.blue, letterSpacing: "-0.01em" }}>{ticker}</span>
-              {live && (
-                <>
-                  <span style={{ fontSize: 22, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{wlMoney(snap.price)}</span>
-                  <span style={{ fontSize: 15 }}>
-                    <WbChange row={snap} />
-                  </span>
-                </>
-              )}
-            </div>
-            <div style={{ display: "flex", gap: 10, marginTop: 6, alignItems: "center", flexWrap: "wrap" }}>
-              {dayPicker}
-              <span style={eyebrow(hotInfo.hot ? B.amber : B.faint, 10.5)}>
-                {hotInfo.hot ? `🔥 HOT TODAY · ${hotInfo.by}` : groupLabel(item).toUpperCase()}
-              </span>
-              {live && (
-                <>
-                  <span style={eyebrow(B.ghost, 10.5)}>·</span>
-                  <span style={{ ...eyebrow(B.ghost, 10.5), display: "inline-flex", gap: 6 }}>
-                    EARNINGS <WbEarnings date={snap.next_earnings} />
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-        <div style={{ padding: "0 20px 12px" }}>
+        {/* slide header: ticker and the plan's levels on one line, the read under them */}
+        <div style={{ padding: "14px 20px 10px" }}>
           <ThPlanStrip
+            head={
+              <div>
+                <div style={{ display: "flex", alignItems: "baseline", gap: 12 }}>
+                  <span style={{ fontSize: 30, fontWeight: 800, color: B.blue, letterSpacing: "-0.01em" }}>{ticker}</span>
+                  {live && (
+                    <>
+                      <span style={{ fontSize: 22, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{wlMoney(snap.price)}</span>
+                      <span style={{ fontSize: 15 }}>
+                        <WbChange row={snap} />
+                      </span>
+                    </>
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: 10, marginTop: 6, alignItems: "center", flexWrap: "wrap" }}>
+                  {dayPicker}
+                  <span style={eyebrow(hotInfo.hot ? B.amber : B.faint, 10.5)}>
+                    {hotInfo.hot ? `🔥 HOT TODAY · ${hotInfo.by}` : groupLabel(item).toUpperCase()}
+                  </span>
+                </div>
+              </div>
+            }
             key={ticker}
             item={item}
             snap={snap}
