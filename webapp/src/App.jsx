@@ -99,6 +99,10 @@ const B = {
   blueDot: "oklch(0.65 0.1 235)",
   purple: "oklch(0.72 0.11 300)",
 
+  // selection: the sidebar's amber bar over a faint amber wash, never blue
+  selEdge: "oklch(0.68 0.14 55)",
+  selBg: "oklch(0.75 0.15 55 / 0.1)",
+
   todayBg: "oklch(0.2 0.014 55)",
   todayEdge: "oklch(0.5 0.11 55 / 0.5)",
   todayGlow: "0 16px 40px -16px oklch(0.6 0.14 55 / 0.3)",
@@ -9198,7 +9202,7 @@ function ThesisPanel({ th, item, hot, onSkip, onNext, onClose, position }) {
       onClick={(e) => e.stopPropagation()}
       style={{
         margin: "4px 0 14px",
-        border: `1px solid ${B.blue}`,
+        border: `1px solid ${B.selEdge}`,
         borderRadius: 12,
         overflow: "hidden",
         background: B.surface,
@@ -9891,14 +9895,14 @@ function ReviewTab({ date, dayPicker, onPlan }) {
           fontSize: 13,
           padding: "6px 10px",
           border: "none",
-          borderLeft: `2px solid ${on ? B.blue : "transparent"}`,
-          background: on ? "oklch(0.78 0.1 235 / 0.12)" : "transparent",
+          borderLeft: `2px solid ${on ? B.selEdge : "transparent"}`,
+          background: on ? B.selBg : "transparent",
           cursor: "pointer",
           color: B.ink,
         }}
       >
         <span style={{ width: 14, textAlign: "center", fontSize: 11, color: has ? B.green : B.ghost }}>{has ? "✓" : "○"}</span>
-        <span style={{ fontWeight: 700, color: on ? B.blue : B.ink }}>{t}</span>
+        <span style={{ fontWeight: 700, color: B.ink }}>{t}</span>
         {offPlan && <span style={eyebrow(B.ghost, 9)}>OFF PLAN</span>}
         {pnl != null && (
           <span style={{ marginLeft: "auto", fontSize: 12.5, fontVariantNumeric: "tabular-nums", color: pnl >= 0 ? B.green : B.red }}>
@@ -9933,7 +9937,7 @@ function ReviewTab({ date, dayPicker, onPlan }) {
         <div style={{ display: "flex", alignItems: "flex-start", gap: 18, padding: "16px 20px 12px", flexWrap: "wrap" }}>
           <div>
             <div style={{ display: "flex", alignItems: "baseline", gap: 12 }}>
-              <span style={{ fontSize: 30, fontWeight: 800, color: B.blue, letterSpacing: "-0.01em" }}>{ticker || "Review"}</span>
+              <span style={{ fontSize: 30, fontWeight: 800, color: B.ink, letterSpacing: "-0.01em" }}>{ticker || "Review"}</span>
               {close != null && (
                 <span style={{ fontSize: 22, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{wlMoney(close)}</span>
               )}
@@ -10662,7 +10666,7 @@ function ThCard({ item, snap, plan, userId, today, onSaved, onDraft, onClose }) 
 const TH_CHART = {
   bg: "#1a1b1f", // the card behind it (B.surface), as the old embed used
   text: "#b2b5be",
-  active: "#5b8cff", // accent (Next, sliders); TradingView's #2962ff is 3.5:1
+  active: B.amber, // accent (Next, sliders)
   sel: "#e0e3eb", // a selected toggle: soft white on a faint white wash, not blue
   selBg: "rgba(255, 255, 255, 0.09)",
   axis: "#9598a1", // TradingView's #787b86 is 4.1:1 here; this clears 4.5
@@ -11719,7 +11723,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
         fontFamily: TH_CHART.font,
         fontSize: 12,
         attributionLogo: false,
-        panes: { separatorColor: TH_CHART.edge, separatorHoverColor: "rgba(41, 98, 255, 0.25)" },
+        panes: { separatorColor: TH_CHART.edge, separatorHoverColor: "rgba(224, 123, 42, 0.3)" },
       },
       // no grid: the level lines are the horizontal reference
       grid: { vertLines: { visible: false }, horzLines: { visible: false } },
@@ -14609,7 +14613,7 @@ function MultiHead({ item, snap, plan, sugg, dayPicker, onEdit }) {
   return (
     <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px 16px", padding: "8px 16px", borderBottom: `1px solid ${B.edgeSoft}` }}>
       <span style={{ display: "inline-flex", alignItems: "baseline", gap: 8 }}>
-        <span style={{ fontSize: 20, fontWeight: 800, color: B.blue }}>{item.ticker}</span>
+        <span style={{ fontSize: 20, fontWeight: 800, color: B.ink }}>{item.ticker}</span>
         {q && <span style={{ fontSize: 15, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{wlMoney(q.price)}</span>}
         {q && <WbChange row={{ price: q.price, prev_close: snap.prev_close }} />}
       </span>
@@ -14741,7 +14745,7 @@ function ChartPane({ pane, compare, bench, benchTicker, isActive, onActivate, or
         background: TH_CHART.bg,
         minWidth: 0,
         // inside the cell, so the outline never shifts the chart
-        boxShadow: isActive ? `inset 0 0 0 1px ${B.blue}` : "none",
+        boxShadow: isActive ? `inset 0 0 0 1px ${B.selEdge}` : "none",
         padding: 1,
       }}
     >
@@ -14973,8 +14977,8 @@ function WatchlistSlides({ dayPicker, onReview }) {
           fontSize: 13,
           padding: "6px 10px",
           border: "none",
-          borderLeft: `2px solid ${on ? B.blue : "transparent"}`,
-          background: on ? "oklch(0.78 0.1 235 / 0.12)" : "transparent",
+          borderLeft: `2px solid ${on ? B.selEdge : "transparent"}`,
+          background: on ? B.selBg : "transparent",
           cursor: "pointer",
           color: B.ink,
         }}
@@ -14983,7 +14987,7 @@ function WatchlistSlides({ dayPicker, onReview }) {
         <span
           style={{
             fontWeight: 700,
-            color: p?.skipped ? B.ghost : on ? B.blue : B.ink,
+            color: p?.skipped ? B.ghost : B.ink,
             textDecoration: p?.skipped ? "line-through" : "none",
           }}
         >
@@ -15077,7 +15081,7 @@ function WatchlistSlides({ dayPicker, onReview }) {
             head={
               <div>
                 <div style={{ display: "flex", alignItems: "baseline", gap: 12 }}>
-                  <span style={{ fontSize: 30, fontWeight: 800, color: B.blue, letterSpacing: "-0.01em" }}>{ticker}</span>
+                  <span style={{ fontSize: 30, fontWeight: 800, color: B.ink, letterSpacing: "-0.01em" }}>{ticker}</span>
                   {live && (
                     <>
                       <span style={{ fontSize: 22, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{wlMoney(snap.price)}</span>
@@ -15395,7 +15399,7 @@ function WbRow({ item, today, spans, onHot, onTier, onRemove, isOpen, onOpen, pl
       style={{
         borderTop: divider,
         cursor: onOpen ? "pointer" : "default",
-        background: isOpen ? "oklch(0.78 0.1 235 / 0.07)" : "transparent",
+        background: isOpen ? B.selBg : "transparent",
         scrollMarginTop: 12,
       }}
     >
