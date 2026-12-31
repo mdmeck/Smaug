@@ -13011,9 +13011,9 @@ function LiveTag({ status, feed = "iex" }) {
 // strategy's defaults (STRATEGY_SEEDS.scalping / midday_review.py), copied
 // here: keep them in step. Every input is causal, so it's honest in replay.
 const CK_TICKERS = new Set(["SPY"]); // SPY-first, like the model's signals
-const CK = { buf: 0.1, tol: 0.1, near: 1, hold: 2, volZ: 1, merge: 0.1, rr: 2.5 };
+const CK = { buf: 0.1, tol: 0.1, near: 0.25, hold: 2, volZ: 1, merge: 0.1, rr: 2.5 };
 const CK_ITEMS = [
-  ["level", "At a level", "The current candle within 1 × ATR(14, 1m) of the nearest level: yours, the AI's, the scan's (PDH, PMH…) or the first 5m range (OR5)."],
+  ["level", "At a level", "The current candle within 0.25 × ATR(14, 1m) of the nearest level (about 4¢ on SPY): yours, the AI's, the scan's (PDH, PMH…) or the first 5m range (OR5)."],
   ["break", "Broke it", "A closed 1m candle went through the level, beyond it by 0.1 × ATR, in the trade's direction."],
   ["hold", "Held", "The 2 closes after the break didn't go back through the level (by more than the buffer)."],
   ["retest", "Retesting now", "This candle is touching the level (within 0.1 × ATR) from the trade's side, without closing back through."],
