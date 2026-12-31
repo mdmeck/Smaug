@@ -257,7 +257,13 @@ charts the trader already uses. Conventions:
   same 8 rows always show as ☑ / ☐ (– when they don't apply yet): At a
   level (candle within 0.25 × ATR; 1 × ATR was checked half the day), Broke it, Held, Retesting now, Volume (last closed candle: the
   forming one's live volume is IEX only), 1m and 5m EMA 9/21, VWAP side.
-  Stop and 2.5R target appear once the first 4 are checked. Click the header
+  Stop and 2.5R target appear once the first 4 are checked. "I'm in" (any
+  time a side is set) stores the trade per ticker in localStorage and turns
+  the box into an exit checklist until "I'm out": header with P/L in $ and
+  R, then Stop hit / Back through the level (red), Target hit (2.5R, take
+  half) / Stop to break-even / 5m EMA cross against (green), 1m EMA against /
+  Lost VWAP (amber), and the next level ahead. "Scaled ½" ticks the target
+  by hand. Nothing is logged to the journal. Click the header
   to collapse it. Time-of-day and news aren't on it. It is a discipline
   checklist, not a signal: passing every check showed no edge in the
   backtest.
