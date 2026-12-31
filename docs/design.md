@@ -246,7 +246,8 @@ charts the trader already uses. Conventions:
   new live candles (which re-create the chart) restore it instead of snapping
   back, and a "↺ Reset" button appears beside Auto to return to the mode's
   layout. Switching ticker, timeframe or Auto starts fresh.
-- SPY's intraday charts have an **Entry** checklist (`EntryChecklist`). On
+- Every ticker's intraday chart has an **Entry** checklist (SPY-only at
+  first; that hid it on a reload, which opens the first ticker) (`EntryChecklist`). On
   the Chart and Review pages it sits at the top of the right-hand panel,
   above the watchlist (`checklistEl`, a portal); elsewhere it floats in the
   chart's lower right. Indicators moved from that panel to the chart

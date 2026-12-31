@@ -13008,7 +13008,6 @@ function LiveTag({ status, feed = "iex" }) {
 // better than random (research/break_retest/). Thresholds are the Scalping
 // strategy's defaults (STRATEGY_SEEDS.scalping / midday_review.py), copied
 // here: keep them in step. Every input is causal, so it's honest in replay.
-const CK_TICKERS = new Set(["SPY"]); // SPY-first, like the model's signals
 const CK = { buf: 0.1, tol: 0.1, near: 0.25, hold: 2, volZ: 1, merge: 0.1, rr: 2.5 };
 const CK_ITEMS = [
   ["level", "At a level", "The current candle within 0.25 × ATR(14, 1m) of the nearest level (about 4¢ on SPY): yours, the AI's, the scan's (PDH, PMH…) or the first 5m range (OR5)."],
@@ -13540,7 +13539,7 @@ function SmaugChart({
     document.addEventListener("mousedown", close);
     return () => document.removeEventListener("mousedown", close);
   }, [menu]);
-  const checklist = CK_TICKERS.has(ticker) && !["D", "W"].includes(tf) && !!chartBars?.["1"]?.length;
+  const checklist = !["D", "W"].includes(tf) && !!chartBars?.["1"]?.length;
   const ckLevelList = useMemo(() => ckLevels(draft, sugg, snap), [draft, sugg, snap]);
   const sep = <span style={{ width: 1, height: 18, background: TH_CHART.edge, margin: "0 6px", flex: "none" }} />;
   const paneCount = inds.filter((k) => TH_PANE_INDS.has(k)).length;
