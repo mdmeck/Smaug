@@ -228,7 +228,9 @@ timeframe keys, checklist and ticker list act on it. Indicators, the replay
 cutoff and the crosshair are shared. The plan header shrinks to one line; EDIT
 PLAN goes back to one chart. A chart here is a `SmaugChart` with `frame`, which
 moves its toolbars into the layout's slots. Charts of one ticker share one live
-poll (`liveFeed`) and one drawings list (`drawStore`).
+poll (`liveFeed`) and one drawings list (`drawStore`). In Compare the stock
+being watched refreshes every 2s, the other stocks every 10s and the benchmark
+every 15s, to stay clear of Yahoo's throttling.
 
 **One chart: `SmaugChart`.** Every price chart in the New UI is this
 component: a TradingView-style toolbar (title, `1W 1D 1h 15m 5m`, an
