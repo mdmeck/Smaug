@@ -12590,7 +12590,7 @@ function ThPlanStrip(props) {
   );
   return (
     <div>
-      <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: "10px 24px", flexWrap: "wrap" }}>
+      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "10px 24px", flexWrap: "wrap" }}>
         {head}
         <div style={{ display: "flex", alignItems: "flex-start", gap: 10, flexWrap: "wrap" }}>
           {rowTags}
@@ -13490,7 +13490,7 @@ function useBriefCalendar() {
   return cal;
 }
 
-function NewsStrip({ ticker, snap, focusDate }) {
+function NewsStrip({ ticker, snap, focusDate, inline = false }) {
   const cal = useBriefCalendar();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -13540,8 +13540,8 @@ function NewsStrip({ ticker, snap, focusDate }) {
         display: "flex",
         alignItems: "center",
         gap: 16,
-        padding: "5px 14px",
-        borderBottom: `1px solid ${TH_CHART.edge}`,
+        // inline: a line in a page header (the Chart slide), not a strip on the chart
+        ...(inline ? { padding: "2px 0", maxWidth: 520 } : { padding: "5px 14px", borderBottom: `1px solid ${TH_CHART.edge}` }),
         fontFamily: TH_CHART.font,
         fontSize: 12,
         color: TH_CHART.axis,
@@ -14453,7 +14453,8 @@ function WatchlistSlides({ dayPicker, onReview }) {
                     </>
                   )}
                 </div>
-                <div style={{ display: "flex", gap: 10, marginTop: 6, alignItems: "center", flexWrap: "wrap" }}>
+                <NewsStrip ticker={ticker} snap={snap} inline />
+                <div style={{ display: "flex", gap: 10, marginTop: 4, alignItems: "center", flexWrap: "wrap" }}>
                   {dayPicker}
                   <span style={eyebrow(hotInfo.hot ? B.amber : B.faint, 10.5)}>
                     {hotInfo.hot ? `🔥 HOT TODAY · ${hotInfo.by}` : groupLabel(item).toUpperCase()}
@@ -14487,6 +14488,7 @@ function WatchlistSlides({ dayPicker, onReview }) {
             inds={inds}
             onToggleInd={toggleInd}
             checklistEl={ckEl}
+            news={false}
             right={
               <>
                 <span style={{ color: TH_CHART.axis, fontSize: 12, marginRight: 10 }}>╌ AI · ━ you</span>
