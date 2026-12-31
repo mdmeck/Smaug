@@ -804,7 +804,7 @@ function TonePill({ tone }) {
 
 // ---------- scanner pages (Whale Action, Roaring Kitty) ----------
 // Each Erebor panel used to sit at the foot of the Morning Brief; they are now
-// their own pages under Strategies, each beside that strategy's written rules. The panels keep `B` — they were drawn in
+// the Scanner tab of their strategy's page, beside its written rules. The panels keep `B` — they were drawn in
 // it — and nothing else is on these pages, so no tab mixes the two palettes.
 // Each keeps its own boundary: a shape break in routine-written jsonb must not
 // blank the page chrome with it.
@@ -1272,7 +1272,7 @@ function PanelEmpty({ state }) {
   );
 }
 
-function WhaleActionPanel({ whales, run, error, backtest }) {
+function WhaleActionPanel({ whales, run, error }) {
   // The scan's own clock, not the brief's — these panels no longer ride on
   // `daily_briefs` and must not borrow its freshness.
   const generatedAt = run && run.ran_at ? new Date(run.ran_at) : null;
@@ -1493,8 +1493,6 @@ function WhaleActionPanel({ whales, run, error, backtest }) {
           </table>
         </div>
       )}
-
-      <BacktestBlock bt={backtest} />
     </div>
   );
 }
@@ -2012,7 +2010,7 @@ function SqueezeRow({ s, showOwnDates }) {
   );
 }
 
-function SqueezePanel({ squeezes, run, error, backtest }) {
+function SqueezePanel({ squeezes, run, error }) {
   const items = useMemo(() => squeezeItems(squeezes), [squeezes]);
 
   // Fuel and spark. A heavily shorted name nobody is discussing is a setup; the
@@ -2158,14 +2156,12 @@ function SqueezePanel({ squeezes, run, error, backtest }) {
           />
         </div>
       )}
-
-      <BacktestBlock bt={backtest} />
     </div>
   );
 }
 
 // ---------- score report card ----------
-// Rendered under each market panel from `erebor_backtests`, which the daily
+// Rendered on each scanner's Backtest tab from `erebor_backtests`, which the daily
 // scan recomputes and stores. The whole point is that the trader can see
 // whether the score has been worth anything without running a script — and,
 // more often, that it is still too early to say.
@@ -7508,13 +7504,6 @@ function EreborTab() {
 // Styled with `T`, like the rest of the app and like the Merger Arb tab.
 // `B` is confined to the tabs docs/design.md scopes it to.
 
-const HIST_KINDS = [
-  ["all", "All"],
-  ["squeeze", "Squeeze"],
-  ["whale", "Whale"],
-  ["merger_arb", "Merger arb"],
-];
-
 const histPct = (v) =>
   v === null || v === undefined || !Number.isFinite(v)
     ? "—"
@@ -7626,11 +7615,10 @@ function HistPill({ active, children, onClick }) {
   );
 }
 
-function EreborHistoryTab() {
+function EreborHistoryTab({ kind }) {
   const [rows, setRows] = useState([]);
   const [state, setState] = useState("loading");
   const [error, setError] = useState(null);
-  const [kind, setKind] = useState("all");
   const [view, setView] = useState("episodes");
   const [day, setDay] = useState("");
 
@@ -7654,14 +7642,11 @@ function EreborHistoryTab() {
     })();
   }, []);
 
-  const filtered = useMemo(
-    () => (kind === "all" ? rows : rows.filter((r) => r.kind === kind)),
-    [rows, kind]
-  );
+  const filtered = useMemo(() => rows.filter((r) => r.kind === kind), [rows, kind]);
   const episodes = useMemo(() => buildEpisodes(filtered), [filtered]);
   const days = useMemo(
-    () => [...new Set(rows.map((r) => r.run_date))].sort().reverse(),
-    [rows]
+    () => [...new Set(filtered.map((r) => r.run_date))].sort().reverse(),
+    [filtered]
   );
   const activeDay = day || days[0] || "";
   const dayRows = useMemo(
@@ -7679,8 +7664,8 @@ function EreborHistoryTab() {
   return (
     <div>
       <div style={{ fontSize: 12, color: T.dim, marginBottom: 14, lineHeight: 1.6 }}>
-        Every reading the scanners have taken, kept as it was shown. The scanner
-        pages are pruned to what is flagged now; nothing here is ever removed, which
+        Every reading this scanner has taken, kept as it was shown. The Scanner
+        tab is pruned to what is flagged now; nothing here is ever removed, which
         is what makes it possible to ask whether a flag was any good. Names drop
         off the screen partly <em>because</em> they worked, so judging the screen
         by its current members would flatter the ones that did nothing.
@@ -7694,13 +7679,6 @@ function EreborHistoryTab() {
       )}
 
       <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 16 }}>
-        <div style={{ display: "flex", gap: 6 }}>
-          {HIST_KINDS.map(([k, label]) => (
-            <HistPill key={k} active={kind === k} onClick={() => setKind(k)}>
-              {label}
-            </HistPill>
-          ))}
-        </div>
         <div style={{ display: "flex", gap: 6 }}>
           <HistPill active={view === "episodes"} onClick={() => setView("episodes")}>
             By episode
@@ -7732,9 +7710,13 @@ function EreborHistoryTab() {
         )}
       </div>
 
-      {!rows.length ? (
+      {!filtered.length ? (
         <div style={{ color: T.dim, fontSize: 13 }}>
-          {error ? "Nothing to show — the read above failed." : "No scan has run yet."}
+          {error
+            ? "Nothing to show — the read above failed."
+            : rows.length
+            ? "This scanner hasn't flagged anything yet."
+            : "No scan has run yet."}
         </div>
       ) : view === "episodes" ? (
         <div style={{ overflowX: "auto" }}>
@@ -8240,7 +8222,9 @@ function LabJournal({ entries }) {
   );
 }
 
-function LabTab() {
+// Two tabs of one page: Scanner is the desk as it runs (runner, limits, trades,
+// journal); Backtest is how its strategies have done, tested and on paper.
+function LabTab({ backtest = false }) {
   const [state, setState] = useState({ loading: true });
 
   useEffect(() => {
@@ -8296,7 +8280,7 @@ function LabTab() {
     <div style={{ maxWidth: 1100, margin: "0 auto" }}>
       <div style={{ fontSize: 12, color: T.dim, marginBottom: 14, lineHeight: 1.6 }}>
         Claude's strategy desk. A daily routine researches short-dated options strategies and writes the
-        journal below; strategies it promotes to <span style={{ color: T.amber }}>paper</span> are traded by a
+        journal; strategies it promotes to <span style={{ color: T.amber }}>paper</span> are traded by a
         deterministic runner in the Alpaca paper account. Live trading needs your promotion and your keys.
       </div>
       {state.errors.length > 0 && (
@@ -8304,44 +8288,47 @@ function LabTab() {
           Some reads failed — {state.errors.join("; ")}. Empty sections below may be failures, not empty tables.
         </div>
       )}
-      <LabRunnerStatus runs={state.runs} />
-      <LabControls controls={state.controls} onSaved={(c) => setState((s) => ({ ...s, controls: c }))} />
-
-      <LabPanel
-        title="PAPER P/L"
-        right={
-          <span style={{ fontFamily: T.mono, fontSize: 11, color: T.dim }}>
-            {closed.length} trades · win {closed.length ? ((wins / closed.length) * 100).toFixed(0) : "—"}% · total{" "}
-            <span style={{ color: labTone(total) }}>{labUsd(total)}</span>
-          </span>
-        }
-      >
-        {curve.length ? (
-          <EquityChart points={curve} />
-        ) : (
-          <div style={{ color: T.dim, fontSize: 13 }}>No closed trades yet.</div>
-        )}
-      </LabPanel>
-
-      <LabPanel title="STRATEGIES">
-        {strategies.length ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {strategies.map((s) => (
-              <LabStrategyCard key={s.id} s={s} />
-            ))}
-          </div>
-        ) : (
-          <div style={{ color: T.dim, fontSize: 13 }}>No strategies yet.</div>
-        )}
-      </LabPanel>
-
-      <LabPanel title="TRADES & SIGNALS">
-        <LabTradesTable trades={state.trades.slice(0, 60)} />
-      </LabPanel>
-
-      <LabPanel title="RESEARCH JOURNAL">
-        <LabJournal entries={state.journal} />
-      </LabPanel>
+      {backtest ? (
+        <>
+          <LabPanel title="STRATEGIES">
+            {strategies.length ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {strategies.map((s) => (
+                  <LabStrategyCard key={s.id} s={s} />
+                ))}
+              </div>
+            ) : (
+              <div style={{ color: T.dim, fontSize: 13 }}>No strategies yet.</div>
+            )}
+          </LabPanel>
+          <LabPanel
+            title="PAPER P/L"
+            right={
+              <span style={{ fontFamily: T.mono, fontSize: 11, color: T.dim }}>
+                {closed.length} trades · win {closed.length ? ((wins / closed.length) * 100).toFixed(0) : "—"}% · total{" "}
+                <span style={{ color: labTone(total) }}>{labUsd(total)}</span>
+              </span>
+            }
+          >
+            {curve.length ? (
+              <EquityChart points={curve} />
+            ) : (
+              <div style={{ color: T.dim, fontSize: 13 }}>No closed trades yet.</div>
+            )}
+          </LabPanel>
+        </>
+      ) : (
+        <>
+          <LabRunnerStatus runs={state.runs} />
+          <LabControls controls={state.controls} onSaved={(c) => setState((s) => ({ ...s, controls: c }))} />
+          <LabPanel title="TRADES & SIGNALS">
+            <LabTradesTable trades={state.trades.slice(0, 60)} />
+          </LabPanel>
+          <LabPanel title="RESEARCH JOURNAL">
+            <LabJournal entries={state.journal} />
+          </LabPanel>
+        </>
+      )}
     </div>
   );
 }
@@ -15220,7 +15207,7 @@ function WatchlistBoard({ open, onOpen, renderPanel, statusOf, onListChange, act
 //
 // Leaf names carry " Strategy" so they don't collide with the scanner pages of
 // the same name (Whale Action, Roaring Kitty, Merger Arb, Lab); the picker on
-// the Strategies page shows them as that strategy's Rules view (NAV).
+// the Strategies page shows them as that strategy's Strategy tab (NAV).
 const STRATEGY_PAGES = {
   "Scalping Strategy": "scalping",
   "Whales Strategy": "whales",
@@ -15680,7 +15667,7 @@ function StrategyTab({ slug }) {
 // The sidebar, around the trading day. It's flat: an item with `pages` is one
 // entry whose pages are chosen from a picker at the top of the content
 // (PagePicker), and a page with several `views` gets a second switch beside it.
-// A view is [button label, leaf name]; the first one is where the page opens.
+// A view is [button label, leaf name]; changing page keeps the view you're on.
 // Leaf names are the routes, so moving a page here never breaks a link to it.
 // Review isn't listed: it's reached from Watchlist's Review card and Chart's
 // REVIEW › button, and Chart stays highlighted while it's open (NAV_PARENT).
@@ -15690,27 +15677,24 @@ const NAV = [
   { label: "Watchlist" },
   { label: "Chart" },
   { label: "Journal" },
-  // One page per strategy: what its scanner (or the Lab desk) shows now, and
-  // the trader's written rules (STRATEGY_PAGES). AI Trader is the Lab: only the
-  // label changed, so its routes, tables and code still say lab. Scan History is every name the
-  // scanners ever flagged, including the ones that have since dropped off,
-  // which is the only way to ask whether a flag was any good.
+  // One page per strategy, each with the same four tabs: the trader's written
+  // rules (STRATEGY_PAGES), what it flags now, its labeled examples, and how its
+  // past flags did. Scalping's last three are the SPY entry model: the
+  // synthesized rules + preview, the examples they're fit on, and the
+  // pipeline's feature analysis. AI Trader is the Lab: only the label changed,
+  // so its routes, tables and code still say lab.
   {
     label: "Strategies",
     pages: [
-      { label: "Scalping", views: [["Rules", "Scalping Strategy"]] },
-      { label: "Whales", views: [["Scanner", "Whale Action"], ["Rules", "Whales Strategy"]] },
-      { label: "Roaring Kitty", views: [["Scanner", "Roaring Kitty"], ["Rules", "Roaring Kitty Strategy"]] },
-      { label: "Merger Arb", views: [["Scanner", "Merger Arb"], ["Rules", "Merger Arb Strategy"]] },
-      { label: "AI Trader", views: [["Desk", "Lab"], ["Rules", "Lab Strategy"]] },
-      { label: "Scan History", views: [["History", "Scanner History"]] },
-    ],
-  },
-  // Everything behind the SPY entry model: the synthesized rules + preview, the
-  // labeled examples they are fit on, and the pipeline's feature analysis.
-  {
-    label: "Indicators",
-    pages: ["Indicator", "Training Data", "Feature Analysis"].map((t) => ({ label: t, views: [[t, t]] })),
+      ["Scalping", "Scalping Strategy", "Indicator", "Training Data", "Feature Analysis"],
+      ["Whales", "Whales Strategy", "Whale Action", "Whales Training", "Whales Backtest"],
+      ["Roaring Kitty", "Roaring Kitty Strategy", "Roaring Kitty", "Roaring Kitty Training", "Roaring Kitty Backtest"],
+      ["Merger Arb", "Merger Arb Strategy", "Merger Arb", "Merger Arb Training", "Merger Arb Backtest"],
+      ["AI Trader", "Lab Strategy", "Lab", "Lab Training", "Lab Backtest"],
+    ].map(([label, ...leaves]) => ({
+      label,
+      views: ["Strategy", "Scanner", "Training Data", "Backtest"].map((v, i) => [v, leaves[i]]),
+    })),
   },
   { label: "Resources" },
 ];
@@ -15727,16 +15711,76 @@ const LEAF_TABS = [
   ...new Set(NAV.flatMap(navLeaves).concat(Object.keys(NAV_PARENT))),
 ];
 // old links to renamed pages still land
-const TAB_ALIASES = { "#/watchlist-v2": "Chart" };
+const TAB_ALIASES = { "#/watchlist-v2": "Chart", "#/scanner-history": "Whales Backtest" };
 const tabFromHash = () =>
   LEAF_TABS.find((t) => `#/${tabSlug(t)}` === window.location.hash) ||
   TAB_ALIASES[window.location.hash] ||
   "Morning Brief";
 
+// Backtest tab of the three scanner strategies: has the score worked, then every
+// name it ever flagged, including the ones that have since dropped off.
+const SCANNER_BACKTESTS = {
+  "Whales Backtest": "whale",
+  "Roaring Kitty Backtest": "squeeze",
+  "Merger Arb Backtest": "merger_arb",
+};
+function ScannerBacktestTab({ kind, report }) {
+  return (
+    <div>
+      <div
+        style={{
+          fontFamily: B.sans,
+          color: B.ink,
+          background: B.surface,
+          border: `1px solid ${B.edge}`,
+          borderTop: "none", // BacktestBlock draws its own
+          borderRadius: 14,
+          overflow: "hidden",
+          marginBottom: 20,
+        }}
+      >
+        <PanelBoundary>
+          <BacktestBlock bt={report} />
+        </PanelBoundary>
+      </div>
+      <EreborHistoryTab kind={kind} />
+    </div>
+  );
+}
+
+// Strategies with nothing to train on yet. Not a form over
+// `training_examples`: the SPY model routine reads every row there as an SPY
+// example, so another strategy's labels would leak into its rules.
+const TRAINING_EMPTY = {
+  "Whales Training": "No training data for Whales yet. How its past flags turned out is on the Backtest tab.",
+  "Roaring Kitty Training": "No training data for Roaring Kitty yet. How its past flags turned out is on the Backtest tab.",
+  "Merger Arb Training": "No training data for Merger Arb yet. How its past flags turned out is on the Backtest tab.",
+  "Lab Training":
+    "AI Trader isn't trained on labeled examples. It writes its own strategies and tests them; the results are on the Backtest tab.",
+};
+function TrainingEmpty({ children }) {
+  return (
+    <div
+      style={{
+        background: T.panel,
+        border: `1px solid ${T.panelEdge}`,
+        borderRadius: 10,
+        padding: "28px 24px",
+        fontSize: 13,
+        color: T.dim,
+        lineHeight: 1.6,
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
 // The pages inside a sidebar item, and the open page's views. Page chrome, so
 // it's drawn in `T` whichever palette the page below uses.
 function PagePicker({ item, tab, onPick }) {
   const page = item.pages.find((p) => p.views.some(([, leaf]) => leaf === tab));
+  const view = page?.views.find(([, leaf]) => leaf === tab)[0];
   return (
     <nav
       aria-label={`${item.label} pages`}
@@ -15754,7 +15798,7 @@ function PagePicker({ item, tab, onPick }) {
         return (
           <button
             key={p.label}
-            onClick={() => !on && onPick(p.views[0][1])}
+            onClick={() => !on && onPick((p.views.find(([v]) => v === view) || p.views[0])[1])}
             aria-current={on ? "page" : undefined}
             style={{
               ...navBtnBase,
@@ -15887,7 +15931,7 @@ export default function Smaug() {
         supabase
           .from("erebor_backtests")
           .select("*")
-          .in("kind", ["whale", "squeeze"])
+          .in("kind", ["whale", "squeeze", "merger_arb"])
           .order("as_of", { ascending: false })
           .order("created_at", { ascending: false })
           .limit(20),
@@ -15909,7 +15953,11 @@ export default function Smaug() {
       // card would otherwise be reported to the trader as a broken screen.
       const newest = (kind) =>
         (backtests.data || []).find((b) => b.kind === kind) || null;
-      setEreborBacktests({ whale: newest("whale"), squeeze: newest("squeeze") });
+      setEreborBacktests({
+        whale: newest("whale"),
+        squeeze: newest("squeeze"),
+        merger_arb: newest("merger_arb"),
+      });
     })();
   }, [session]);
 
@@ -16087,7 +16135,6 @@ export default function Smaug() {
               whales={ereborPanels.whales}
               run={ereborRun}
               error={ereborError}
-              backtest={ereborBacktests.whale}
             />
           </ScannerPage>
         )}
@@ -16097,13 +16144,15 @@ export default function Smaug() {
               squeezes={ereborPanels.squeezes}
               run={ereborRun}
               error={ereborError}
-              backtest={ereborBacktests.squeeze}
             />
           </ScannerPage>
         )}
         {tab === "Merger Arb" && <EreborTab />}
-        {tab === "Scanner History" && <EreborHistoryTab />}
-        {tab === "Lab" && <LabTab />}
+        {SCANNER_BACKTESTS[tab] && (
+          <ScannerBacktestTab key={tab} kind={SCANNER_BACKTESTS[tab]} report={ereborBacktests[SCANNER_BACKTESTS[tab]]} />
+        )}
+        {(tab === "Lab" || tab === "Lab Backtest") && <LabTab backtest={tab === "Lab Backtest"} />}
+        {TRAINING_EMPTY[tab] && <TrainingEmpty>{TRAINING_EMPTY[tab]}</TrainingEmpty>}
         {tab === "Resources" && <ResourcesTab />}
         {STRATEGY_PAGES[tab] && <StrategyTab key={tab} slug={STRATEGY_PAGES[tab]} />}
           </div>
