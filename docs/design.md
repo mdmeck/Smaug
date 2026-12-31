@@ -153,17 +153,20 @@ UI is unchanged and still follows everything above this section.
 
 ## New UI: watchlist, charts, review
 
-**Navigation.** Flat: Morning Brief, Dashboard, Watchlist, Chart, then Recap
-(Journal). Review has no sidebar entry: it's reached from the Watchlist's
+**Navigation.** One flat list: Morning Brief, Dashboard, Watchlist, Chart,
+Journal, Strategies, Indicators, Resources. Strategies and Indicators hold
+several pages, chosen from a picker across the top of the page (`PagePicker`,
+drawn in `T` as page chrome) rather than a submenu; the sidebar entry returns
+to the page last open there. Scanners were folded into Strategies in Dec 2026:
+each strategy has a Scanner | Rules switch at the right of the picker. Review has no sidebar entry: it's reached from the Watchlist's
 Review card and Chart's REVIEW › button, and Chart stays highlighted while
 it's open (`NAV_PARENT`). There are no daily check-off rings: Morning Brief's
 and Review's went first, then Journal's (and its NO TRADES TODAY button) in
 Dec 2026.
 
-**Strategies.** A sidebar group with one page per strategy of the trader's
-(Scalping, Whales, Roaring Kitty, Merger Arb, Lab), all drawn by `StrategyTab`
-in `B`. Leaf names end in " Strategy" so they don't collide with the scanner
-pages of the same name; the sidebar shows the short name (`NAV_SHORT`). A page
+**Strategies.** The Rules view of each strategy of the trader's (Scalping,
+Whales, Roaring Kitty, Merger Arb, AI Trader), all drawn by `StrategyTab` in `B`. Leaf names end in " Strategy" so they don't collide with the scanner
+pages of the same name. A page
 is a header card (name, thesis, rule counts, SAVE) and one card per section
 that has rules; empty sections collapse into an ADD A SECTION row of pills.
 Each rule is a switch, an inline-editable line and optional parameter chips

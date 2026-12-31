@@ -804,8 +804,7 @@ function TonePill({ tone }) {
 
 // ---------- scanner pages (Whale Action, Roaring Kitty) ----------
 // Each Erebor panel used to sit at the foot of the Morning Brief; they are now
-// their own pages under Scanners, beside Merger Arb and Scanner History, so all
-// of Erebor's output is in one place. The panels keep `B` — they were drawn in
+// their own pages under Strategies, each beside that strategy's written rules. The panels keep `B` — they were drawn in
 // it — and nothing else is on these pages, so no tab mixes the two palettes.
 // Each keeps its own boundary: a shape break in routine-written jsonb must not
 // blank the page chrome with it.
@@ -7979,7 +7978,7 @@ function LabControls({ controls, onSaved }) {
         </button>
         <span style={{ fontSize: 12, color: T.dim, lineHeight: 1.5, flex: 1, minWidth: 240 }}>
           {on
-            ? "The runner may open positions within the limits below. Turning this off cancels open entries and flattens Lab positions within a minute."
+            ? "The runner may open positions within the limits below. Turning this off cancels open entries and flattens AI Trader positions within a minute."
             : "The runner still evaluates strategies and records their signals as rejected (a free shadow record), but sends no orders."}
         </span>
       </div>
@@ -8221,7 +8220,7 @@ function LabJournal({ entries }) {
       </div>
       {!shown.length ? (
         <div style={{ color: T.dim, fontSize: 13 }}>
-          {entries.length ? "Nothing of this kind yet." : "The Lab routine hasn't written anything yet."}
+          {entries.length ? "Nothing of this kind yet." : "The AI Trader routine hasn't written anything yet."}
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -15220,8 +15219,8 @@ function WatchlistBoard({ open, onOpen, renderPanel, statusOf, onListChange, act
 // trades are tagged with the slug. The AI routines read the same rows.
 //
 // Leaf names carry " Strategy" so they don't collide with the scanner pages of
-// the same name (Whale Action, Roaring Kitty, Merger Arb, Lab); the sidebar
-// shows the short name (NAV_SHORT).
+// the same name (Whale Action, Roaring Kitty, Merger Arb, Lab); the picker on
+// the Strategies page shows them as that strategy's Rules view (NAV).
 const STRATEGY_PAGES = {
   "Scalping Strategy": "scalping",
   "Whales Strategy": "whales",
@@ -15229,7 +15228,6 @@ const STRATEGY_PAGES = {
   "Merger Arb Strategy": "merger-arb",
   "Lab Strategy": "lab",
 };
-const NAV_SHORT = Object.fromEntries(Object.keys(STRATEGY_PAGES).map((k) => [k, k.replace(/ Strategy$/, "")]));
 const STRATEGY_SECTIONS = ["Setup", "Entry", "Filters", "Stop", "Target", "Timing", "Instrument"];
 
 // A rule as stored: { id, section, text, on, params: [{ key, label, value }] }.
@@ -15343,7 +15341,7 @@ const STRATEGY_SEEDS = {
     ],
   },
   lab: {
-    name: "Lab",
+    name: "AI Trader",
     thesis:
       "What Claude's strategy desk may do on my behalf. It can change any trading rule; it can't change how a result is judged or how much it risks.",
     rules: [
@@ -15679,37 +15677,45 @@ function StrategyTab({ slug }) {
   );
 }
 
-// The sidebar, around the trading day: Morning Brief, Dashboard, Watchlist,
-// Chart, then Recap. In Watchlist each ticker's thesis opens inline. Review
-// isn't listed: it's reached from Watchlist's Review card and Chart's REVIEW ›
-// button, and Chart stays highlighted while it's open (NAV_PARENT).
+// The sidebar, around the trading day. It's flat: an item with `pages` is one
+// entry whose pages are chosen from a picker at the top of the content
+// (PagePicker), and a page with several `views` gets a second switch beside it.
+// A view is [button label, leaf name]; the first one is where the page opens.
+// Leaf names are the routes, so moving a page here never breaks a link to it.
+// Review isn't listed: it's reached from Watchlist's Review card and Chart's
+// REVIEW › button, and Chart stays highlighted while it's open (NAV_PARENT).
 const NAV = [
   { label: "Morning Brief" },
   { label: "Dashboard" },
   { label: "Watchlist" },
   { label: "Chart" },
-  { label: "Recap", children: ["Journal"] },
-  // the trader's written strategies, one page each (STRATEGY_PAGES)
-  { label: "Strategies", children: Object.keys(STRATEGY_PAGES) },
+  { label: "Journal" },
+  // One page per strategy: what its scanner (or the Lab desk) shows now, and
+  // the trader's written rules (STRATEGY_PAGES). AI Trader is the Lab: only the
+  // label changed, so its routes, tables and code still say lab. Scan History is every name the
+  // scanners ever flagged, including the ones that have since dropped off,
+  // which is the only way to ask whether a flag was any good.
+  {
+    label: "Strategies",
+    pages: [
+      { label: "Scalping", views: [["Rules", "Scalping Strategy"]] },
+      { label: "Whales", views: [["Scanner", "Whale Action"], ["Rules", "Whales Strategy"]] },
+      { label: "Roaring Kitty", views: [["Scanner", "Roaring Kitty"], ["Rules", "Roaring Kitty Strategy"]] },
+      { label: "Merger Arb", views: [["Scanner", "Merger Arb"], ["Rules", "Merger Arb Strategy"]] },
+      { label: "AI Trader", views: [["Desk", "Lab"], ["Rules", "Lab Strategy"]] },
+      { label: "Scan History", views: [["History", "Scanner History"]] },
+    ],
+  },
   // Everything behind the SPY entry model: the synthesized rules + preview, the
   // labeled examples they are fit on, and the pipeline's feature analysis.
   {
     label: "Indicators",
-    children: ["Indicator", "Training Data", "Feature Analysis"],
+    pages: ["Indicator", "Training Data", "Feature Analysis"].map((t) => ({ label: t, views: [[t, t]] })),
   },
-  // Erebor's single-name screens, which have nothing to do with the SPY model.
-  // One page per scanner shows what is flagged now; Scanner History is every
-  // name ever flagged, including the ones that have since dropped off — which
-  // is the only way to ask whether a flag was any good.
-  {
-    label: "Scanners",
-    children: ["Whale Action", "Roaring Kitty", "Merger Arb", "Scanner History"],
-  },
-  // Claude's autonomous strategy research + paper trading. Its own leaf:
-  // nothing in it feeds the SPY indicator or the scanners.
-  { label: "Lab" },
   { label: "Resources" },
 ];
+const navLeaves = (item) =>
+  item.pages ? item.pages.flatMap((p) => p.views.map(([, leaf]) => leaf)) : [item.label];
 // pages reached from another page rather than the sidebar: still routable,
 // highlighted under that page
 const NAV_PARENT = { Review: "Chart" };
@@ -15718,7 +15724,7 @@ const NAV_PARENT = { Review: "Chart" };
 // Hash, not path: GitHub Pages would 404 a reload of /Smaug/journal.
 const tabSlug = (label) => label.toLowerCase().replace(/\s+/g, "-");
 const LEAF_TABS = [
-  ...new Set(NAV.flatMap((item) => item.children || [item.label]).concat(Object.keys(NAV_PARENT))),
+  ...new Set(NAV.flatMap(navLeaves).concat(Object.keys(NAV_PARENT))),
 ];
 // old links to renamed pages still land
 const TAB_ALIASES = { "#/watchlist-v2": "Chart" };
@@ -15727,12 +15733,66 @@ const tabFromHash = () =>
   TAB_ALIASES[window.location.hash] ||
   "Morning Brief";
 
+// The pages inside a sidebar item, and the open page's views. Page chrome, so
+// it's drawn in `T` whichever palette the page below uses.
+function PagePicker({ item, tab, onPick }) {
+  const page = item.pages.find((p) => p.views.some(([, leaf]) => leaf === tab));
+  return (
+    <nav
+      aria-label={`${item.label} pages`}
+      style={{
+        display: "flex",
+        flexWrap: "wrap",
+        alignItems: "center",
+        gap: "0 4px",
+        borderBottom: `1px solid ${T.panelEdge}`,
+        marginBottom: 16,
+      }}
+    >
+      {item.pages.map((p) => {
+        const on = p === page;
+        return (
+          <button
+            key={p.label}
+            onClick={() => !on && onPick(p.views[0][1])}
+            aria-current={on ? "page" : undefined}
+            style={{
+              ...navBtnBase,
+              fontSize: 17,
+              height: 40,
+              color: on ? T.ink : T.dim,
+              borderBottom: `2px solid ${on ? T.amber : "transparent"}`,
+              marginBottom: -1,
+            }}
+          >
+            {p.label.toUpperCase()}
+          </button>
+        );
+      })}
+      {page?.views.length > 1 && (
+        <div style={{ display: "flex", gap: 6, marginLeft: "auto" }}>
+          {page.views.map(([label, leaf]) => (
+            <HistPill key={leaf} active={leaf === tab} onClick={() => onPick(leaf)}>
+              {label}
+            </HistPill>
+          ))}
+        </div>
+      )}
+    </nav>
+  );
+}
 
 export default function Smaug() {
   const session = useSession();
   const now = useEtClock();
   const countdown = openCountdown(now);
   const [tab, setTab] = useState(tabFromHash);
+  const navItem = NAV.find((item) => navLeaves(item).includes(NAV_PARENT[tab] || tab));
+  // where each multi-page item was left, so its sidebar entry returns there
+  const lastLeaf = useRef({});
+  useEffect(() => {
+    if (navItem?.pages) lastLeaf.current[navItem.label] = tab;
+  }, [navItem, tab]);
   useEffect(() => {
     const hash = `#/${tabSlug(tab)}`;
     if (window.location.hash === hash) return;
@@ -15858,10 +15918,13 @@ export default function Smaug() {
     <div
       style={{
         minHeight: "100vh",
+        boxSizing: "border-box",
         background: T.bg,
         fontFamily: T.sans,
         color: T.ink,
-        padding: "12px 18px 40px",
+        // Chart and Review fill the window exactly (slidePanel), so the usual
+        // room at the foot of the page would only add an empty scroll
+        padding: ["Chart", "Review"].includes(tab) ? "12px 18px" : "12px 18px 40px",
       }}
     >
       <style>{`
@@ -15969,65 +16032,24 @@ export default function Smaug() {
               <span style={{ color: countdown.tone }}>{countdown.label}</span>
             </div>
             {NAV.map((item) => {
-              // children are always listed; a group header is highlighted when
-              // one of them is active and selects the first child when clicked
-              const navTab = NAV_PARENT[tab] || tab;
-              const active = item.children
-                ? item.children.includes(navTab)
-                : navTab === item.label;
+              const active = item === navItem;
               return (
-                <div key={item.label} style={{ display: "flex", flexWrap: "wrap", alignItems: "center" }}>
-                  <button
-                    onClick={() =>
-                      setTab(item.children ? item.children[0] : item.label)
-                    }
-                    style={{
-                      ...navBtnBase,
-                      background:
-                        active && !item.children ? "rgba(224,123,42,0.1)" : "transparent",
-                      borderLeft:
-                        active && !item.children
-                          ? `2px solid ${T.amber}`
-                          : "2px solid transparent",
-                      color: active ? T.ink : T.faint,
-                      fontSize: 17,
-                      height: 38,
-                      flex: 1,
-                      minWidth: 0,
-                    }}
-                  >
-                    {item.label.toUpperCase()}
-                  </button>
-                  {item.children &&
-                    item.children.map((child) => {
-                      const childActive = tab === child;
-                      return (
-                        <div key={child} style={{ display: "flex", alignItems: "center", width: "100%" }}>
-                        <button
-                          onClick={() => setTab(child)}
-                          style={{
-                            ...navBtnBase,
-                            background: childActive
-                              ? "rgba(224,123,42,0.1)"
-                              : "transparent",
-                            borderLeft: childActive
-                              ? `2px solid ${T.amber}`
-                              : "2px solid transparent",
-                            color: childActive ? T.ink : T.faint,
-                            fontFamily: T.mono,
-                            fontSize: 11,
-                            padding: "0 12px 0 26px",
-                            height: 30,
-                            flex: 1,
-                            minWidth: 0,
-                          }}
-                        >
-                          {(NAV_SHORT[child] || child).toUpperCase()}
-                        </button>
-                        </div>
-                      );
-                    })}
-                </div>
+                <button
+                  key={item.label}
+                  onClick={() => setTab(lastLeaf.current[item.label] || navLeaves(item)[0])}
+                  aria-current={active ? "page" : undefined}
+                  style={{
+                    ...navBtnBase,
+                    background: active ? "rgba(224,123,42,0.1)" : "transparent",
+                    borderLeft: `2px solid ${active ? T.amber : "transparent"}`,
+                    color: active ? T.ink : T.faint,
+                    fontSize: 17,
+                    height: 38,
+                    width: "100%",
+                  }}
+                >
+                  {item.label.toUpperCase()}
+                </button>
               );
             })}
             {session && (
@@ -16043,6 +16065,7 @@ export default function Smaug() {
 
           {/* tab content */}
           <div style={{ flex: 1, minWidth: 0 }}>
+        {navItem?.pages && <PagePicker item={navItem} tab={tab} onPick={setTab} />}
         {tab === "Morning Brief" && <MorningBriefNew panels={panels} lastRun={lastRun} />}
         {tab === "Dashboard" && (
 <DashboardTab />
