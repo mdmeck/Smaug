@@ -12998,11 +12998,12 @@ function LiveTag({ status, feed = "iex" }) {
 // ThLevelsChart with the AI's levels dashed and the plan's solid. Timeframe and
 // indicators come from useChartPrefs() unless the caller passes tf/onTf and
 // inds/onToggleInd (Chart drives them from its keys and side list).
-// ---------- entry checklist ----------
-// A break-and-retest checklist for the current candle, in the chart's lower
-// right. The level is the one nearest price; the side is the way price last
-// closed through it (broke up = long, broke down = short), which the trader
-// can flip. Every row answers "true right now?". A discipline checklist, not a
+// ---------- entry / exit checklist ----------
+// A break-and-retest checklist for the current candle. The level is the one
+// nearest price; the side is the way price last closed through it (broke up =
+// long, broke down = short), which the trader can flip. Every row answers
+// "true right now?". "I'm in" stores the trade (in this browser) and turns it
+// into an exit checklist until "I'm out". A discipline checklist, not a
 // signal: the break & retest backtest found setups that pass every check do no
 // better than random (research/break_retest/). Thresholds are the Scalping
 // strategy's defaults (STRATEGY_SEEDS.scalping / midday_review.py), copied
@@ -13019,14 +13020,25 @@ const CK_ITEMS = [
   ["ema5", "5m EMA 9/21", "5m EMA 9 on the trade's side of the 21, with the forming 5m candle."],
   ["vwap", "VWAP side", "Price on the trade's side of session VWAP (from 9:30)."],
 ];
+// exit rows: [key, label, group, tip]. group picks the colour when it fires.
+const CK_EXIT = [
+  ["stop", "Stop hit", "exit", "A 1m close beyond the stop (break-even once you've scaled). Exit."],
+  ["back", "Back through the level", "exit", "A 1m close back through the level you entered on, by more than the buffer. Exit."],
+  ["target", "Target hit (2.5R): take half", "scale", "Price reached 2.5R. The strategy's plan: half off here."],
+  ["be", "Stop to break-even", "scale", "After taking half, the rest's stop moves to your entry."],
+  ["cross", "5m EMA 9/21 crossed against", "scale", "The last closed 5m candle has the 9 on the wrong side of the 21: exit the runner."],
+  ["ema1", "1m EMA 9/21 against", "warn", "The 1m 9 has crossed to the wrong side of the 21, with the current candle."],
+  ["vwap", "Lost VWAP", "warn", "Price on the wrong side of session VWAP."],
+];
 
-function entryChecklist(rows, levels, cut, sideWanted) {
+// shared series for both checklists: closed + current 1m candles, ATR, today's
+// session, EMAs, VWAP, and the chart's levels merged
+function ckPrep(rows, levels, cut) {
   const r = (rows || []).filter((b) => b && b[4] != null && (cut == null || b[0] <= cut));
   if (r.length < 30) return null;
   const n = r.length;
   const cur = n - 1; // the current candle: forming live, the replay's candle in replay
   const day = etDateOf(r[cur][0]);
-  const o = r.map((b) => b[1]);
   const h = r.map((b) => b[2]);
   const l = r.map((b) => b[3]);
   const c = r.map((b) => b[4]);
@@ -13037,13 +13049,36 @@ function entryChecklist(rows, levels, cut, sideWanted) {
     const tr = Math.max(h[i] - l[i], Math.abs(h[i] - pc), Math.abs(l[i] - pc));
     atr.push(i ? atr[i - 1] + (tr - atr[i - 1]) / 14 : tr);
   }
-  const a = atr[cur];
-  const px = c[cur];
   const rth = [];
   for (let i = 0; i < n; i++) {
     const m = liveEt(r[i][0]).mins;
     if (etDateOf(r[i][0]) === day && m >= 570 && m < 960) rth.push(i);
   }
+  const e9 = thEma(c, 9);
+  const e21 = thEma(c, 21);
+  // 5m candles from the 1m; the last one may still be forming
+  const b5 = [];
+  r.forEach((b) => {
+    const t = b[0] - (b[0] % 300);
+    if (b5.length && b5[b5.length - 1][0] === t) b5[b5.length - 1][1] = b[4];
+    else b5.push([t, b[4]]);
+  });
+  const f9 = thEma(b5.map((x) => x[1]), 9);
+  const f21 = thEma(b5.map((x) => x[1]), 21);
+  const k5 = b5.length - 1;
+  const ema5 = b5.length >= 21 ? f9[k5] - f21[k5] : null;
+  // the last closed 5m candle (the one before the forming bucket, unless the
+  // current 1m candle closes it)
+  const closed5 = r[cur][0] + 60 >= b5[k5][0] + 300 ? k5 : k5 - 1;
+  const ema5c = closed5 >= 20 ? f9[closed5] - f21[closed5] : null;
+  let pv = 0;
+  let vv = 0;
+  rth.forEach((i) => {
+    pv += ((h[i] + l[i] + c[i]) / 3) * v[i];
+    vv += v[i];
+  });
+  const vwap = vv > 0 ? pv / vv : null;
+  const a = atr[cur];
   // levels: the chart's plus OR5 once the first 5 minutes close; ones within
   // 0.1 × ATR merge and keep every name
   const lv = (levels || []).filter((x) => Number.isFinite(x.price)).map((x) => ({ ...x, from: 0 }));
@@ -13064,7 +13099,12 @@ function entryChecklist(rows, levels, cut, sideWanted) {
     } else groups.push({ names: [x.name], sum: x.price, k: 1, last: x.price, from: x.from });
   });
   const L = groups.map((g) => ({ price: g.sum / g.k, name: [...new Set(g.names)].join(" · "), from: g.from }));
-  if (!L.length) return null;
+  return { r, n, cur, h, l, c, v, atr, a, rth, px: c[cur], ema1: e9[cur] - e21[cur], ema5, ema5c, vwap, L };
+}
+
+function entryChecklist(p, sideWanted) {
+  if (!p || !p.L.length) return null;
+  const { r, cur, h, l, c, v, atr, a, rth, px, ema1, ema5, vwap, L } = p;
   const lev = L.reduce((best, x) => (Math.abs(x.price - px) < Math.abs(best.price - px) ? x : best));
   const P = lev.price;
   // the last closed candle that went through it, this session, either way
@@ -13081,33 +13121,12 @@ function entryChecklist(rows, levels, cut, sideWanted) {
   const dn = breakOf(-1);
   const auto = up == null && dn == null ? 0 : dn == null || (up != null && up > dn) ? 1 : -1;
   const s = sideWanted || auto;
-  const out = { px, level: lev, dist: px - P, auto, side: s, checks: {}, notes: {} };
+  const out = { px, level: lev, dist: px - P, auto, side: s, time: r[cur][0], checks: {}, notes: {} };
   const ck = out.checks;
   const nt = out.notes;
   // measured from the nearer end of the current candle, so a wick into it counts
   const gap = P >= l[cur] && P <= h[cur] ? 0 : Math.min(Math.abs(h[cur] - P), Math.abs(l[cur] - P));
   ck.level = gap <= CK.near * a ? "ok" : "no";
-  nt.level = `${lev.name} ${P.toFixed(2)}`;
-  // trend rows read the current candle
-  const e9 = thEma(c, 9);
-  const e21 = thEma(c, 21);
-  const ema1 = e9[cur] - e21[cur];
-  const b5 = [];
-  r.forEach((b) => {
-    const t = b[0] - (b[0] % 300);
-    if (b5.length && b5[b5.length - 1][0] === t) b5[b5.length - 1][1] = b[4];
-    else b5.push([t, b[4]]);
-  });
-  const f9 = thEma(b5.map((x) => x[1]), 9);
-  const f21 = thEma(b5.map((x) => x[1]), 21);
-  const ema5 = b5.length >= 21 ? f9[b5.length - 1] - f21[b5.length - 1] : null;
-  let pv = 0;
-  let vv = 0;
-  rth.forEach((i) => {
-    pv += ((h[i] + l[i] + c[i]) / 3) * v[i];
-    vv += v[i];
-  });
-  const vwap = vv > 0 ? pv / vv : null;
   const lastClosed = cur - 1;
   const prev = v.slice(Math.max(0, lastClosed - 20), lastClosed);
   const mean = prev.reduce((x, y) => x + y, 0) / (prev.length || 1);
@@ -13140,13 +13159,53 @@ function entryChecklist(rows, levels, cut, sideWanted) {
   ck.ema1 = s * ema1 > 0 ? "ok" : "no";
   ck.ema5 = ema5 == null ? "na" : s * ema5 > 0 ? "ok" : "no";
   ck.vwap = vwap == null ? "na" : s * (px - vwap) > 0 ? "ok" : "no";
-  if (["level", "break", "hold", "retest"].every((k) => ck[k] === "ok")) {
-    const buf = CK.buf * atr[b];
-    const stop = s > 0 ? Math.min(l[cur], P - buf) : Math.max(h[cur], P + buf);
-    const R = Math.abs(px - stop);
-    out.plan = { entry: px, stop, target: px + s * CK.rr * R, R };
-  }
+  // the stop and target: beyond this candle or the level by the buffer
+  const buf = CK.buf * atr[b ?? cur];
+  const stop = s > 0 ? Math.min(l[cur], P - buf) : Math.max(h[cur], P + buf);
+  const R = Math.abs(px - stop);
+  out.plan = { entry: px, stop, target: px + s * CK.rr * R, R };
+  out.ready = ["level", "break", "hold", "retest"].every((k) => ck[k] === "ok");
   return out;
+}
+
+// the trade's exit rows, from the candles since the entry candle
+function exitChecklist(p, t) {
+  if (!p) return null;
+  const { r, cur, h, l, c, atr, px, ema1, ema5c, vwap, L } = p;
+  const s = t.side;
+  const at = r.findIndex((b) => b[0] >= t.at);
+  const from = at < 0 ? cur : at;
+  const R = Math.abs(t.entry - t.stop) || 1e-9;
+  const pnl = s * (px - t.entry);
+  let target = t.scaled ? from : null;
+  for (let i = from; i <= cur && target == null; i++) if (s * (s > 0 ? h[i] : l[i]) >= s * t.target) target = i;
+  const stopNow = target != null ? t.entry : t.stop;
+  let stop = false;
+  let back = false;
+  for (let i = from + 1; i < cur; i++) {
+    // closed candles after the entry candle
+    const stopAt = target != null && i > target ? t.entry : t.stop;
+    if (s * c[i] < s * stopAt) stop = true;
+    if (s * c[i] < s * t.level - CK.buf * atr[i]) back = true;
+  }
+  const ahead = L.filter((x) => s * (x.price - px) > CK.tol * p.a).sort((x, y) => s * (x.price - y.price))[0];
+  const fired = {
+    stop,
+    back,
+    target: target != null,
+    be: target != null,
+    cross: ema5c != null && s * ema5c < 0,
+    ema1: s * ema1 < 0,
+    vwap: vwap != null && s * (px - vwap) < 0,
+  };
+  const notes = {
+    stop: stopNow.toFixed(2),
+    back: t.level.toFixed(2),
+    target: t.target.toFixed(2),
+    be: target != null ? t.entry.toFixed(2) : null,
+    vwap: vwap?.toFixed(2),
+  };
+  return { s, pnl, rMult: pnl / R, fired, notes, ahead, px };
 }
 
 // the chart's levels for the checklist: yours, the AI's, and the scan's named ones
@@ -13170,63 +13229,58 @@ function ckLevels(draft, sugg, snap) {
 }
 
 const CK_OPEN_KEY = "smaug.checklist.open";
-function EntryChecklist({ rows, levels, cut, docked = false }) {
-  const [open, setOpen] = useState(() => {
-    try {
-      return localStorage.getItem(CK_OPEN_KEY) !== "0";
-    } catch {
-      return true;
-    }
-  });
+const CK_TRADE_KEY = (ticker) => `smaug.trade.${ticker}`;
+const ckRead = (k) => {
+  try {
+    return JSON.parse(localStorage.getItem(k) || "null");
+  } catch {
+    return null;
+  }
+};
+const ckWrite = (k, v) => {
+  try {
+    if (v == null) localStorage.removeItem(k);
+    else localStorage.setItem(k, JSON.stringify(v));
+  } catch {
+    // not persisted
+  }
+};
+
+function EntryChecklist({ ticker, rows, levels, cut, docked = false }) {
+  const [open, setOpen] = useState(() => ckRead(CK_OPEN_KEY) !== 0);
   const toggle = () =>
     setOpen((x) => {
-      try {
-        localStorage.setItem(CK_OPEN_KEY, x ? "0" : "1");
-      } catch {
-        // not persisted
-      }
+      ckWrite(CK_OPEN_KEY, x ? 0 : 1);
       return !x;
     });
+  // the open trade, kept in this browser until "I'm out"
+  const [trade, setTradeState] = useState(() => ckRead(CK_TRADE_KEY(ticker)));
+  useEffect(() => setTradeState(ckRead(CK_TRADE_KEY(ticker))), [ticker]);
+  const setTrade = (t) => {
+    ckWrite(CK_TRADE_KEY(ticker), t);
+    setTradeState(t);
+  };
   // the trader's side, kept only while the level stays the same
   const [pick, setPick] = useState(null); // {level, side}
-  const first = useMemo(() => entryChecklist(rows, levels, cut, 0), [rows, levels, cut]);
+  const prep = useMemo(() => ckPrep(rows, levels, cut), [rows, levels, cut]);
+  const first = useMemo(() => entryChecklist(prep, 0), [prep]);
   const levelKey = first ? first.level.price.toFixed(2) : null;
   const wanted = pick && pick.level === levelKey ? pick.side : 0;
-  const ck = useMemo(() => (wanted ? entryChecklist(rows, levels, cut, wanted) : first), [first, wanted, rows, levels, cut]);
-  if (!ck) return null;
-  const s = ck.side;
-  const flip = (e) => {
-    e.stopPropagation();
-    const next = s > 0 ? -1 : 1;
-    setPick(next === ck.auto ? null : { level: levelKey, side: next });
-  };
-  const count = Object.values(ck.checks).filter((x) => x === "ok").length;
-  const box = { ok: ["☑", TH_CHART.up], no: ["☐", TH_CHART.text], wait: ["☐", TH_CHART.axis], na: ["–", TH_CHART.axis] };
+  const ck = useMemo(() => (wanted ? entryChecklist(prep, wanted) : first), [first, wanted, prep]);
+  const ex = useMemo(() => (trade ? exitChecklist(prep, trade) : null), [prep, trade]);
+  if (!prep || (!ck && !trade)) return null;
   const f2 = (x) => (x == null ? "—" : x.toFixed(2));
-  const sideBtn = (
-    <button
-      onClick={flip}
-      title={
-        ck.auto
-          ? `${ck.auto > 0 ? "Long" : "Short"} because price last closed ${ck.auto > 0 ? "up" : "down"} through this level. Click to check the other side${pick ? " (now flipped by you; click again for automatic)" : ""}.`
-          : "No close through this level yet. Click to check a side anyway."
-      }
-      style={{
-        border: `1px solid ${TH_CHART.edge}`,
-        background: "transparent",
-        borderRadius: 4,
-        padding: "0 6px",
-        font: "inherit",
-        fontWeight: 600,
-        cursor: "pointer",
-        color: s > 0 ? TH_CHART.up : s < 0 ? TH_CHART.down : TH_CHART.axis,
-      }}
-    >
-      {s > 0 ? "Long" : s < 0 ? "Short" : "Watching"}
-      {pick && wanted ? " *" : ""}
-    </button>
-  );
-  return (
+  const btn = (color) => ({
+    border: `1px solid ${TH_CHART.edge}`,
+    background: "transparent",
+    borderRadius: 4,
+    padding: "0 6px",
+    font: "inherit",
+    fontWeight: 600,
+    cursor: "pointer",
+    color,
+  });
+  const shell = (children) => (
     <div
       style={
         docked
@@ -13252,9 +13306,108 @@ function EntryChecklist({ rows, levels, cut, docked = false }) {
             }
       }
     >
+      {children}
+    </div>
+  );
+  const rowEl = (k, label, tip, mark, markColor, labelColor, note) => (
+    <div key={k} title={tip} style={{ display: "flex", gap: 7, alignItems: "baseline", cursor: "help" }}>
+      <span style={{ width: 13, color: markColor, fontSize: 14, lineHeight: 1 }}>{mark}</span>
+      <span style={{ color: labelColor }}>{label}</span>
+      {note && <span style={{ marginLeft: "auto", color: TH_CHART.axis, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{note}</span>}
+    </div>
+  );
+
+  // ---- in a trade: the exit checklist
+  if (trade && ex) {
+    const s = trade.side;
+    const sideCol = s > 0 ? TH_CHART.up : TH_CHART.down;
+    const pnlCol = ex.pnl >= 0 ? TH_CHART.up : TH_CHART.down;
+    const groupCol = { exit: TH_CHART.down, scale: TH_CHART.up, warn: "#f5c542" };
+    const nFired = Object.values(ex.fired).filter(Boolean).length;
+    return shell(
+      <>
+        <div onClick={toggle} style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", userSelect: "none" }}>
+          <span style={{ color: sideCol, fontWeight: 600 }}>{s > 0 ? "Long" : "Short"}</span>
+          <span style={{ color: TH_CHART.axis, whiteSpace: "nowrap" }}>from {f2(trade.entry)}</span>
+          <span style={{ color: pnlCol, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+            {ex.pnl >= 0 ? "+" : "−"}${Math.abs(ex.pnl).toFixed(2)} · {ex.rMult >= 0 ? "+" : "−"}
+            {Math.abs(ex.rMult).toFixed(1)}R
+          </span>
+          <span style={{ marginLeft: "auto", color: TH_CHART.axis, paddingLeft: 6 }}>{open ? "▾" : nFired ? `${nFired} ▸` : "▸"}</span>
+        </div>
+        {open && (
+          <div style={{ marginTop: 4 }}>
+            {CK_EXIT.map(([k, label, group, tip]) => {
+              const on = ex.fired[k];
+              return rowEl(k, label, tip, on ? "☑" : "☐", on ? groupCol[group] : TH_CHART.axis, on ? groupCol[group] : TH_CHART.text, ex.notes[k]);
+            })}
+            {rowEl(
+              "ahead",
+              ex.ahead ? `Next: ${ex.ahead.name}` : "Next level: none on the chart",
+              "The next level in the trade's direction: a natural place to scale.",
+              "›",
+              TH_CHART.axis,
+              TH_CHART.text,
+              ex.ahead ? `${f2(ex.ahead.price)} (${ex.ahead.price - ex.px >= 0 ? "+" : "−"}${Math.abs(ex.ahead.price - ex.px).toFixed(2)})` : null
+            )}
+            <div style={{ display: "flex", gap: 6, marginTop: 6, paddingTop: 6, borderTop: `1px solid ${TH_CHART.edge}` }}>
+              <button
+                onClick={() => setTrade({ ...trade, scaled: !trade.scaled })}
+                title="Tick the target row by hand (you sold half before 2.5R). The rest's stop moves to break-even."
+                style={btn(trade.scaled ? TH_CHART.up : TH_CHART.text)}
+              >
+                {trade.scaled ? "Scaled ½ ✓" : "Scaled ½"}
+              </button>
+              <button
+                onClick={() => setTrade(null)}
+                title="Close the trade here and go back to the entry checklist. Nothing is logged."
+                style={{ ...btn(TH_CHART.sel), marginLeft: "auto" }}
+              >
+                I'm out
+              </button>
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
+
+  // ---- looking for an entry
+  const s = ck.side;
+  const flip = (e) => {
+    e.stopPropagation();
+    const next = s > 0 ? -1 : 1;
+    setPick(next === ck.auto ? null : { level: levelKey, side: next });
+  };
+  const goIn = () =>
+    setTrade({
+      side: s,
+      entry: ck.plan.entry,
+      stop: ck.plan.stop,
+      target: ck.plan.target,
+      level: ck.level.price,
+      levelName: ck.level.name,
+      at: ck.time,
+      scaled: false,
+    });
+  const count = Object.values(ck.checks).filter((x) => x === "ok").length;
+  const box = { ok: ["☑", TH_CHART.up], no: ["☐", TH_CHART.text], wait: ["☐", TH_CHART.axis], na: ["–", TH_CHART.axis] };
+  return shell(
+    <>
       <div onClick={toggle} style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", userSelect: "none" }}>
-        {sideBtn}
-        <span style={{ color: TH_CHART.sel, whiteSpace: "nowrap" }}>
+        <button
+          onClick={flip}
+          title={
+            ck.auto
+              ? `${ck.auto > 0 ? "Long" : "Short"} because price last closed ${ck.auto > 0 ? "up" : "down"} through this level. Click to check the other side${wanted ? " (now flipped by you; click again for automatic)" : ""}.`
+              : "No close through this level yet. Click to check a side anyway."
+          }
+          style={btn(s > 0 ? TH_CHART.up : s < 0 ? TH_CHART.down : TH_CHART.axis)}
+        >
+          {s > 0 ? "Long" : s < 0 ? "Short" : "Watching"}
+          {wanted ? " *" : ""}
+        </button>
+        <span style={{ color: TH_CHART.sel, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           @ {ck.level.name} {f2(ck.level.price)}
         </span>
         <span style={{ marginLeft: "auto", color: TH_CHART.axis, paddingLeft: 6, whiteSpace: "nowrap" }}>
@@ -13266,22 +13419,14 @@ function EntryChecklist({ rows, levels, cut, docked = false }) {
           {CK_ITEMS.map(([k, label, tip]) => {
             const st = ck.checks[k] || "na";
             const [m, col] = box[st];
-            const note = k === "level" ? `${ck.dist >= 0 ? "+" : ""}${ck.dist.toFixed(2)}` : ck.notes[k];
-            return (
-              <div key={k} title={tip} style={{ display: "flex", gap: 7, alignItems: "baseline", cursor: "help" }}>
-                <span style={{ width: 13, color: col, fontSize: 14, lineHeight: 1 }}>{m}</span>
-                <span style={{ color: st === "ok" ? TH_CHART.sel : st === "na" ? TH_CHART.axis : TH_CHART.text }}>{label}</span>
-                {note && st !== "na" && (
-                  <span style={{ marginLeft: "auto", color: TH_CHART.axis, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{note}</span>
-                )}
-              </div>
-            );
+            const note = k === "level" ? `${ck.dist >= 0 ? "+" : ""}${ck.dist.toFixed(2)}` : st === "na" ? null : ck.notes[k];
+            return rowEl(k, label, tip, m, col, st === "ok" ? TH_CHART.sel : st === "na" ? TH_CHART.axis : TH_CHART.text, note);
           })}
           <div
             title="Stop beyond this candle (or the level by the buffer), whichever is further; target at 2.5R. Prices are the stock, not the option."
-            style={{ marginTop: 5, paddingTop: 5, borderTop: `1px solid ${TH_CHART.edge}`, fontVariantNumeric: "tabular-nums", cursor: "help" }}
+            style={{ marginTop: 5, paddingTop: 5, borderTop: `1px solid ${TH_CHART.edge}`, fontVariantNumeric: "tabular-nums" }}
           >
-            {ck.plan ? (
+            {ck.ready ? (
               <>
                 <span style={{ color: TH_CHART.axis }}>Stop </span>
                 <span style={{ color: TH_CHART.down }}>{f2(ck.plan.stop)}</span>
@@ -13290,12 +13435,25 @@ function EntryChecklist({ rows, levels, cut, docked = false }) {
                 <div style={{ color: TH_CHART.axis }}>risk ${ck.plan.R.toFixed(2)} · {CK.rr}R</div>
               </>
             ) : (
-              <span style={{ color: TH_CHART.axis }}>{s ? "Stop and target when the first 4 are checked" : "Waiting for a close through the level"}</span>
+              <span style={{ color: TH_CHART.axis }}>
+                {s ? "Stop and target appear once the setup is complete (rows 1–4)" : "Waiting for a close through the level"}
+              </span>
             )}
           </div>
+          {s !== 0 && (
+            <div style={{ display: "flex", marginTop: 6 }}>
+              <button
+                onClick={goIn}
+                title={`Mark yourself in ${s > 0 ? "long" : "short"} at ${f2(ck.plan.entry)} (this candle), stop ${f2(ck.plan.stop)}, target ${f2(ck.plan.target)}. The box turns into an exit checklist. Kept in this browser; nothing is logged.`}
+                style={{ ...btn(s > 0 ? TH_CHART.up : TH_CHART.down), marginLeft: "auto" }}
+              >
+                I'm in {s > 0 ? "long" : "short"}
+              </button>
+            </div>
+          )}
         </div>
       )}
-    </div>
+    </>
   );
 }
 
@@ -13528,9 +13686,9 @@ function SmaugChart({
         />
         {checklist &&
           (checklistEl ? (
-            createPortal(<EntryChecklist docked rows={chartBars?.["1"]} levels={ckLevelList} cut={replay.cut} />, checklistEl)
+            createPortal(<EntryChecklist docked ticker={ticker} rows={chartBars?.["1"]} levels={ckLevelList} cut={replay.cut} />, checklistEl)
           ) : (
-            <EntryChecklist rows={chartBars?.["1"]} levels={ckLevelList} cut={replay.cut} />
+            <EntryChecklist ticker={ticker} rows={chartBars?.["1"]} levels={ckLevelList} cut={replay.cut} />
           ))}
         </div>
         </div>
