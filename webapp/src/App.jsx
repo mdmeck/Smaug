@@ -10699,6 +10699,8 @@ const TH_CHART = {
   volDownIex: "rgba(242, 54, 69, 0.12)",
   support: "#22ab94",
   resist: "#f7525f",
+  newsLine: "rgba(242, 54, 69, 0.55)", // red-folder releases
+  news: "#f7525f",
   extShade: "rgba(41, 98, 255, 0.07)", // pre/post-market background band
   rsi: "#7e57c2", // TradingView's RSI purple
   // EMA 9/21 colored by which is on top; the 21 dimmer
@@ -10975,6 +10977,87 @@ function thSessionShadePrimitive(spans, cut) {
     },
     paneViews: () => [view],
     updateAllViews() {},
+  };
+}
+
+// Red-folder releases: a dashed red line on the candle each one lands in, named
+// at the top. One still ahead of the last candle sits in the empty space to the
+// right; when that's off screen it's a tag at the right edge, so it can be seen
+// coming on 1m too. `lastShown()` is the newest candle drawn (replay trims it).
+function thNewsLinesPrimitive(times, lastShown) {
+  let events = [];
+  let chart = null;
+  let requestUpdate = null;
+  const n = times.length;
+  const step = n > 1 ? Math.min(...times.slice(-20).map((t, i, a) => (i ? t - a[i - 1] : Infinity))) : 60;
+  // the candle a time falls in; past the last one, counted on in whole candles
+  const indexOf = (t) => {
+    if (t >= times[n - 1] + step) return n - 1 + Math.floor((t - times[n - 1]) / step);
+    let lo = 0;
+    let hi = n - 1;
+    while (lo < hi) {
+      const m = (lo + hi + 1) >> 1;
+      if (times[m] <= t) lo = m;
+      else hi = m - 1;
+    }
+    return lo;
+  };
+  const renderer = {
+    draw(target) {
+      if (!chart || !n || !events.length) return;
+      const ts = chart.timeScale();
+      const last = lastShown();
+      target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+        const w = mediaSize.width;
+        ctx.font = `11px ${TH_CHART.font}`;
+        ctx.textBaseline = "alphabetic";
+        let tags = 0;
+        for (const e of events) {
+          if (e.t < times[0]) continue;
+          const ahead = e.t > last;
+          // nothing for a later day than the one on screen
+          if (ahead && etDateOf(e.t) !== etDateOf(last)) continue;
+          const x = ts.logicalToCoordinate(indexOf(e.t));
+          if (x == null) continue;
+          ctx.fillStyle = TH_CHART.news;
+          if (x > w) {
+            if (!ahead) continue;
+            const text = `${e.text} ›`;
+            ctx.fillText(text, w - ctx.measureText(text).width - 6, 14 + 14 * tags++);
+            continue;
+          }
+          if (x < 0) continue;
+          ctx.strokeStyle = TH_CHART.newsLine;
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(Math.round(x) + 0.5, 0);
+          ctx.lineTo(Math.round(x) + 0.5, mediaSize.height);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          const tw = ctx.measureText(e.text).width;
+          const lx = x + 5 + tw > w ? x - 5 - tw : x + 5;
+          // clear the OHLC + VRVP readout in the top-left corner
+          ctx.fillText(e.text, lx, lx < 480 ? 62 : 14);
+        }
+      });
+    },
+  };
+  const view = { renderer: () => renderer, zOrder: () => "bottom" };
+  return {
+    attached(p) {
+      chart = p.chart;
+      requestUpdate = p.requestUpdate;
+    },
+    detached() {
+      chart = null;
+    },
+    paneViews: () => [view],
+    updateAllViews() {},
+    set(list) {
+      events = list || [];
+      if (chart && requestUpdate) requestUpdate();
+    },
   };
 }
 
@@ -11523,7 +11606,8 @@ function DrawToolbar({ tool, setTool, drawings }) {
 const replayEnd = (t) => (typeof t === "number" ? t : Date.parse(`${t}T21:00:00Z`) / 1000);
 const replayKeep = (cut) => (d) => cut == null || replayEnd(d.time) <= cut;
 
-function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, height = TH_CHART_HEIGHT, aiLabels = false, aiBold = false, view = null, indicators = [], replayCut = null, markers = [], onPickTime = null, fixed = false, drawings = null, tool = "cursor", onToolDone = null, resetSeq = 0, onMoved = null }) {
+const NO_NEWS = [];
+function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, height = TH_CHART_HEIGHT, aiLabels = false, aiBold = false, view = null, indicators = [], replayCut = null, markers = [], newsEvents = NO_NEWS, onPickTime = null, fixed = false, drawings = null, tool = "cursor", onToolDone = null, resetSeq = 0, onMoved = null }) {
   const boxRef = useRef(null);
   // drawings: the latest props for the chart's listeners, and the in-progress
   // state (placing, selected, dragging), which outlives a chart re-create
@@ -11572,6 +11656,9 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
   const viewRef = useRef(null);
   const linesRef = useRef([]);
   const pvRef = useRef(null);
+  const nlRef = useRef(null);
+  const newsRef = useRef(newsEvents);
+  newsRef.current = newsEvents;
   const [legend, setLegend] = useState(null);
   const [tip, setTip] = useState(null); // {x, y, text} over a profile label
   const [vpStats, setVpStats] = useState(null);
@@ -12133,6 +12220,15 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
     pv.set(indicators.includes("vp") ? snap?.volume_profile || null : null);
     pvRef.current = pv;
 
+    const nl = thNewsLinesPrimitive(intraday ? bars.map((b) => b.time) : [], () => {
+      const cut = cutRef.current;
+      const end = bars[bars.length - 1].time;
+      return cut == null ? end : Math.min(cut, end);
+    });
+    series.attachPrimitive(nl);
+    nl.set(newsRef.current);
+    nlRef.current = nl;
+
     // visible-range volume profile: recomputed whenever the view scrolls/zooms
     let vpRange = null;
     if (indicators.includes("vp")) {
@@ -12256,6 +12352,10 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
   useEffect(() => {
     pvRef.current?.set(indicators.includes("vp") ? snap?.volume_profile || null : null);
   }, [snap?.volume_profile, key]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    nlRef.current?.set(newsEvents);
+  }, [newsEvents, key, replayCut]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // markers (Break & retest, Smaug model): snapped to the bar of this
   // timeframe they fall in, and hidden past the replay cutoff
@@ -12689,6 +12789,7 @@ const SLIDE_INDICATORS = [
   ["vwap", "VWAP", "session, hlc3 · intraday"],
   ["vp", "Volume Profile", "visible range, 60 rows, VA 70%"],
   ["vol", "Volume", "bars under the price"],
+  ["news", "Red-folder news", "high-impact US releases · intraday"],
   ["brt", "Break & retest", "midday script's setups · ✓ passed every filter"],
   ["model", "Smaug model", "L / S / X from the latest entry model · SPY"],
   ["rsi", "RSI", "14, close"],
@@ -12704,6 +12805,14 @@ const readSlideInd = () => {
       localStorage.setItem("smaug.slides.volSeen", "1");
       if (!v.includes("vol")) {
         v = [...v, "vol"];
+        localStorage.setItem(SLIDE_IND_KEY, JSON.stringify(v));
+      }
+    }
+    // red-folder lines start on, once, for the same reason
+    if (!localStorage.getItem("smaug.slides.newsSeen")) {
+      localStorage.setItem("smaug.slides.newsSeen", "1");
+      if (!v.includes("news")) {
+        v = [...v, "news"];
         localStorage.setItem(SLIDE_IND_KEY, JSON.stringify(v));
       }
     }
@@ -13456,12 +13565,11 @@ function EntryChecklist({ ticker, rows, levels, cut, docked = false }) {
   );
 }
 
-// ---------- news strip ----------
-// One line under the chart toolbar: the day's red-folder (high-impact) econ
-// prints from the morning brief's calendar, with a countdown when one is
-// close, and this ticker's earnings when they're within a week. The brief is
-// written by the routine at ~07:00 ET and covers the week, so a reviewed day
-// in that week shows too; an older day has no calendar.
+// ---------- red-folder news and earnings ----------
+// Red-folder (high-impact) econ releases are vertical lines on the intraday
+// charts (thNewsLinesPrimitive); this ticker's next earnings are one line over
+// the chart. The calendar comes from the morning brief, written by the routine
+// at ~07:00 ET for its own week, so an older reviewed day has no lines.
 const briefCal = { p: null, at: 0 };
 function useBriefCalendar() {
   const [cal, setCal] = useState(null);
@@ -13490,91 +13598,53 @@ function useBriefCalendar() {
   return cal;
 }
 
-function NewsStrip({ ticker, snap, focusDate, inline = false }) {
+// the week's red-folder releases as [{ t: epoch seconds, text }], ones at the
+// same minute joined
+function useRedFolder() {
   const cal = useBriefCalendar();
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(t);
-  }, []);
-  const today = etDateOf(now / 1000);
-  const day = focusDate || today;
-  const nowMin = liveEt(now / 1000).mins;
-  const econ = briefRows(cal?.econ, "econ", "events");
-  const covered = econ.some((e) => eventDate(e) === day);
-  const red = econ
-    .filter((e) => eventDate(e) === day && String(e.impact).toLowerCase() === "high")
-    .sort((x, y) => String(x.time_et).localeCompare(String(y.time_et)));
-  const mins = (t) => {
-    const m = /^(\d{1,2}):(\d{2})/.exec(String(t || ""));
-    return m ? +m[1] * 60 + +m[2] : null;
-  };
-  // this ticker's earnings: the scan's next date, and the brief's slot for it
+  return useMemo(() => {
+    const at = new Map();
+    briefRows(cal?.econ, "econ", "events").forEach((e) => {
+      const day = eventDate(e);
+      const m = /^(\d{1,2}):(\d{2})/.exec(String(e.time_et || ""));
+      if (!day || !m || String(e.impact).toLowerCase() !== "high") return;
+      // ET to epoch by way of noon UTC, whose ET clock time gives the offset
+      const noon = Date.parse(`${day}T12:00:00Z`) / 1000;
+      const t = noon + (+m[1] * 60 + +m[2] - liveEt(noon).mins) * 60;
+      at.set(t, [...(at.get(t) || [`${+m[1]}:${m[2]}`]), e.event]);
+    });
+    return [...at].sort((x, y) => x[0] - y[0]).map(([t, [time, ...names]]) => ({ t, text: `${time} ${names.join(" · ")}` }));
+  }, [cal]);
+}
+
+function EarningsLine({ ticker, snap, inline = false }) {
+  const cal = useBriefCalendar();
+  // the scan's next date, and the brief's slot for it
   const er = snap?.next_earnings;
   const erDays = er ? wlDaysUntil(er) : null;
+  if (erDays == null || erDays < 0) return null;
   const erRow = briefRows(cal?.earnings, "earnings", "events").find(
     (e) => String(e.ticker || "").toUpperCase() === ticker && eventDate(e) === er
   );
-  const erSoon = erDays != null && erDays >= 0 && erDays <= WL_EARNINGS_SOON_DAYS;
-  const items = red.map((e, k) => {
-    const at = mins(e.time_et);
-    const until = day === today && at != null ? at - nowMin : null;
-    const past = day < today || (until != null && until < 0);
-    const close = until != null && until >= 0 && until <= 30;
-    const col = past ? TH_CHART.axis : close ? (until <= 5 ? TH_CHART.down : "#f5c542") : TH_CHART.text;
-    return (
-      <span
-        key={k}
-        title={[e.event, e.forecast && `forecast ${e.forecast}`, e.previous && `previous ${e.previous}`].filter(Boolean).join(" · ")}
-        style={{ color: col, whiteSpace: "nowrap", cursor: "help", opacity: past ? 0.7 : 1 }}
-      >
-        <span style={{ fontVariantNumeric: "tabular-nums", color: past ? TH_CHART.axis : TH_CHART.down, marginRight: 5 }}>{e.time_et}</span>
-        {e.event}
-        {close && <b style={{ marginLeft: 5 }}>in {until}m</b>}
-      </span>
-    );
-  });
+  const soon = erDays <= WL_EARNINGS_SOON_DAYS;
   return (
     <div
+      title={soon ? `${ticker} reports ${dayLabel(er)}: options carry the report's IV` : `${ticker}'s next earnings (from the morning scan)`}
       style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 16,
         // inline: a line in a page header (the Chart slide), not a strip on the chart
-        ...(inline ? { padding: "2px 0", maxWidth: 520 } : { padding: "5px 14px", borderBottom: `1px solid ${TH_CHART.edge}` }),
+        ...(inline ? { padding: "2px 0" } : { padding: "5px 14px", borderBottom: `1px solid ${TH_CHART.edge}` }),
         fontFamily: TH_CHART.font,
         fontSize: 12,
-        color: TH_CHART.axis,
-        overflowX: "auto",
+        color: !soon ? TH_CHART.axis : erDays <= 1 ? "#f5c542" : TH_CHART.text,
         whiteSpace: "nowrap",
+        cursor: "help",
       }}
     >
-      <span title="High-impact (red-folder) US econ releases, from the morning brief's calendar" style={{ cursor: "help" }}>
-        📁
-      </span>
-      {cal == null ? (
-        <span>Loading the calendar…</span>
-      ) : !covered ? (
-        <span>No calendar for this day (the brief covers its own week)</span>
-      ) : items.length ? (
-        items
-      ) : (
-        <span>No red-folder events {day === today ? "today" : "this day"}</span>
-      )}
-      {er && !erSoon && erDays > 0 && (
-        <span title={`${ticker}'s next earnings (from the morning scan)`} style={{ marginLeft: "auto", cursor: "help" }}>
-          💸 earnings {dayLabel(er)}
-        </span>
-      )}
-      {erSoon && (
-        <span
-          title={`${ticker} reports ${dayLabel(er)}: options carry the report's IV`}
-          style={{ marginLeft: "auto", color: erDays <= 1 ? "#f5c542" : TH_CHART.text, cursor: "help" }}
-        >
-          💸 {ticker} earnings {erDays === 0 ? "today" : erDays === 1 ? "tomorrow" : `in ${erDays} days`}
-          {erRow && earnSlot(erRow.time) ? ` · ${earnSlot(erRow.time)}` : ""}
-        </span>
-      )}
+      {soon
+        ? `💸 ${ticker} earnings ${erDays === 0 ? "today" : erDays === 1 ? "tomorrow" : `in ${erDays} days`}${
+            erRow && earnSlot(erRow.time) ? ` · ${earnSlot(erRow.time)}` : ""
+          }`
+        : `💸 earnings ${dayLabel(er)}`}
     </div>
   );
 }
@@ -13596,7 +13666,7 @@ function SmaugChart({
   title,
   right,
   indicatorMenu = true,
-  news = true, // the red-folder / earnings strip under the toolbar
+  news = true, // the earnings line under the toolbar
   checklistEl = null, // a DOM node in the page's side panel: the checklist renders there instead of over the chart
 }) {
   const prefs = useChartPrefs();
@@ -13608,6 +13678,7 @@ function SmaugChart({
   // today's chart (no focus day) runs live; a reviewed day is history
   const live = useLiveBars(ticker, !focusDate && !!storedBars);
   const drawings = useDrawings(ticker);
+  const redFolder = useRedFolder();
   const [tool, setTool] = useState("cursor");
   // autoscale on (fit every candle) or off (fixed candle width and price span),
   // remembered across charts and visits
@@ -13763,7 +13834,7 @@ function SmaugChart({
         )}
         {right}
       </div>
-      {news && <NewsStrip ticker={ticker} snap={snap} focusDate={focusDate} />}
+      {news && <EarningsLine ticker={ticker} snap={snap} />}
       {markerNotes.length > 0 && (
         <div style={{ padding: "5px 14px", borderBottom: `1px solid ${TH_CHART.edge}`, fontFamily: TH_CHART.font, fontSize: 12, color: TH_CHART.axis }}>
           {markerNotes.join(" · ")}
@@ -13800,6 +13871,7 @@ function SmaugChart({
           indicators={inds}
           replayCut={replay.cut}
           markers={markers}
+          newsEvents={inds.includes("news") ? redFolder : NO_NEWS}
           onPickTime={replay.cut == null ? null : (t) => t <= replay.cut && replay.jump(t)}
           fixed={!autoScale}
           resetSeq={resetSeq}
@@ -14453,7 +14525,7 @@ function WatchlistSlides({ dayPicker, onReview }) {
                     </>
                   )}
                 </div>
-                <NewsStrip ticker={ticker} snap={snap} inline />
+                <EarningsLine ticker={ticker} snap={snap} inline />
                 <div style={{ display: "flex", gap: 10, marginTop: 4, alignItems: "center", flexWrap: "wrap" }}>
                   {dayPicker}
                   <span style={eyebrow(hotInfo.hot ? B.amber : B.faint, 10.5)}>
