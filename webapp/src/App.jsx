@@ -1,5 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useSyncExternalStore, Component, Fragment } from "react";
 import { createChart, CandlestickSeries, BaselineSeries, HistogramSeries, LineSeries, createSeriesMarkers } from "lightweight-charts";
+import { createPortal } from "react-dom";
 import { supabase } from "./supabaseClient.js";
 
 // ---------- supabase helpers ----------
@@ -9720,6 +9721,7 @@ function readRvInterval() {
 }
 
 function ReviewTab({ date, dayPicker, onPlan }) {
+  const [ckEl, setCkEl] = useState(null); // the side panel's slot for the entry checklist
   const today = etToday();
   const [state, setState] = useState({ loading: true });
   const [index, setIndex] = useState(0);
@@ -10017,7 +10019,7 @@ function ReviewTab({ date, dayPicker, onPlan }) {
                 timeframes={RV_TIMEFRAMES}
                 inds={inds}
                 onToggleInd={toggleInd}
-                indicatorMenu={false}
+                checklistEl={ckEl}
                 right={
                   <>
                     <span style={{ color: TH_CHART.axis, fontSize: 12, marginRight: 10 }}>╌ AI · ━ your plan</span>
@@ -10060,6 +10062,8 @@ function ReviewTab({ date, dayPicker, onPlan }) {
           paddingBottom: 6,
         }}
       >
+        {/* the entry checklist (SPY), portaled in by SmaugChart */}
+        <div ref={setCkEl} />
         <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 10px 4px 12px" }}>
           <span style={eyebrow(count && reviewed === count ? B.green : B.faint, 10)}>
             REVIEWED {reviewed} OF {count}
@@ -10073,13 +10077,6 @@ function ReviewTab({ date, dayPicker, onPlan }) {
           <span style={{ marginLeft: "auto" }}>P/L</span>
         </div>
         <div style={{ borderTop: `1px solid ${B.edgeSoft}`, paddingTop: 4 }}>{rows.map(listRow)}</div>
-        {/* indicators, like TradingView's list: click a row to show/hide */}
-        <div style={{ ...eyebrow(B.ghost, 9.5), padding: "10px 12px 3px", borderTop: `1px solid ${B.edge}`, marginTop: 6 }}>
-          INDICATORS
-        </div>
-        {SLIDE_INDICATORS.map(([k, name, detail]) => (
-          <IndicatorRow key={k} name={name} detail={detail} on={inds.includes(k)} onClick={() => toggleInd(k)} />
-        ))}
       </div>
     </div>
   );
@@ -13173,7 +13170,7 @@ function ckLevels(draft, sugg, snap) {
 }
 
 const CK_OPEN_KEY = "smaug.checklist.open";
-function EntryChecklist({ rows, levels, cut }) {
+function EntryChecklist({ rows, levels, cut, docked = false }) {
   const [open, setOpen] = useState(() => {
     try {
       return localStorage.getItem(CK_OPEN_KEY) !== "0";
@@ -13231,19 +13228,29 @@ function EntryChecklist({ rows, levels, cut }) {
   );
   return (
     <div
-      style={{
-        position: "absolute",
-        right: 78,
-        bottom: 38,
-        zIndex: 3,
-        width: open ? 236 : "auto",
-        padding: open ? "7px 10px 8px" : "4px 9px",
-        background: "rgba(26, 27, 31, 0.9)",
-        border: `1px solid ${TH_CHART.edge}`,
-        borderRadius: 6,
-        font: `12px/1.65 ${TH_CHART.font}`,
-        color: TH_CHART.text,
-      }}
+      style={
+        docked
+          ? {
+              // in the page's right-hand panel, above the watchlist
+              padding: open ? "9px 12px 10px" : "8px 12px",
+              borderBottom: `1px solid ${B.edge}`,
+              font: `12px/1.65 ${TH_CHART.font}`,
+              color: TH_CHART.text,
+            }
+          : {
+              position: "absolute",
+              right: 78,
+              bottom: 38,
+              zIndex: 3,
+              width: open ? 236 : "auto",
+              padding: open ? "7px 10px 8px" : "4px 9px",
+              background: "rgba(26, 27, 31, 0.9)",
+              border: `1px solid ${TH_CHART.edge}`,
+              borderRadius: 6,
+              font: `12px/1.65 ${TH_CHART.font}`,
+              color: TH_CHART.text,
+            }
+      }
     >
       <div onClick={toggle} style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", userSelect: "none" }}>
         {sideBtn}
@@ -13309,6 +13316,7 @@ function SmaugChart({
   title,
   right,
   indicatorMenu = true,
+  checklistEl = null, // a DOM node in the page's side panel: the checklist renders there instead of over the chart
 }) {
   const prefs = useChartPrefs();
   const tf = tfProp ?? prefs.tf;
@@ -13518,7 +13526,12 @@ function SmaugChart({
           tool={tool}
           onToolDone={() => setTool("cursor")}
         />
-        {checklist && <EntryChecklist rows={chartBars?.["1"]} levels={ckLevelList} cut={replay.cut} />}
+        {checklist &&
+          (checklistEl ? (
+            createPortal(<EntryChecklist docked rows={chartBars?.["1"]} levels={ckLevelList} cut={replay.cut} />, checklistEl)
+          ) : (
+            <EntryChecklist rows={chartBars?.["1"]} levels={ckLevelList} cut={replay.cut} />
+          ))}
         </div>
         </div>
       )}
@@ -13978,6 +13991,7 @@ function ChartTab({ review = false }) {
 }
 
 function WatchlistSlides({ dayPicker, onReview }) {
+  const [ckEl, setCkEl] = useState(null); // the side panel's slot for the entry checklist
   const th = useThesisData();
   const { list = [], snaps = {}, plans = {}, today, loading } = th;
   const [idx, setIdx] = useState(0);
@@ -14198,7 +14212,7 @@ function WatchlistSlides({ dayPicker, onReview }) {
             onTf={pickTf}
             inds={inds}
             onToggleInd={toggleInd}
-            indicatorMenu={false}
+            checklistEl={ckEl}
             right={
               <>
                 <span style={{ color: TH_CHART.axis, fontSize: 12, marginRight: 10 }}>╌ AI · ━ you</span>
@@ -14247,6 +14261,8 @@ function WatchlistSlides({ dayPicker, onReview }) {
           paddingBottom: 6,
         }}
       >
+        {/* the entry checklist (SPY), portaled in by SmaugChart */}
+        <div ref={setCkEl} />
         <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 10px 4px 12px" }}>
           <span style={eyebrow(doneCount === n ? B.green : B.faint, 10)}>
             THESIS {doneCount} OF {n}
@@ -14277,13 +14293,6 @@ function WatchlistSlides({ dayPicker, onReview }) {
             </div>
             {g.rows}
           </div>
-        ))}
-        {/* indicators, like TradingView's list: click a row to show/hide */}
-        <div style={{ ...eyebrow(B.ghost, 9.5), padding: "10px 12px 3px", borderTop: `1px solid ${B.edge}`, marginTop: 6 }}>
-          INDICATORS
-        </div>
-        {SLIDE_INDICATORS.map(([k, name, detail]) => (
-          <IndicatorRow key={k} name={name} detail={detail} on={inds.includes(k)} onClick={() => toggleInd(k)} />
         ))}
       </div>
     </div>
