@@ -8979,10 +8979,10 @@ function PaperWire({ news }) {
 }
 
 function MorningBriefNew(props) {
-  // fills the window below the header bar (12px page padding + ~34px bar +
-  // 40px bottom padding) so a short brief doesn't end mid-screen
+  // fills the window (less 12px top and 40px bottom page padding) so a short
+  // brief doesn't end mid-screen
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12, minHeight: "calc(100vh - 86px)" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 12, minHeight: "calc(100vh - 52px)" }}>
       <MorningBriefPaper {...props} />
     </div>
   );
@@ -10052,15 +10052,7 @@ function ReviewTab({ date, dayPicker, onPlan }) {
 
       {/* the day's tickers, as a list on the right */}
       <div
-        style={{
-          position: "sticky",
-          top: 12,
-          border: `1px solid ${B.edge}`,
-          borderRadius: 12,
-          background: B.surface,
-          overflow: "hidden",
-          paddingBottom: 6,
-        }}
+        style={slidePanel}
       >
         {/* the entry checklist (SPY), portaled in by SmaugChart */}
         <div ref={setCkEl} />
@@ -10076,7 +10068,7 @@ function ReviewTab({ date, dayPicker, onPlan }) {
           <span>SYMBOL</span>
           <span style={{ marginLeft: "auto" }}>P/L</span>
         </div>
-        <div style={{ borderTop: `1px solid ${B.edgeSoft}`, paddingTop: 4 }}>{rows.map(listRow)}</div>
+        <div style={{ ...slidePanelList, borderTop: `1px solid ${B.edgeSoft}`, paddingTop: 4 }}>{rows.map(listRow)}</div>
       </div>
     </div>
   );
@@ -12769,6 +12761,24 @@ function ThPlanStrip(props) {
 // candles, 75 daily, the last week on 1H; 15M/5M keep the default ~120 bars
 const SLIDE_VIEW = { W: { bars: 52 }, D: { bars: 75 }, 60: { days: 7 } };
 const SLIDE_CHART_MIN = 380;
+// The panel right of the chart (Chart and Review): as tall as the window less
+// the page's 12px padding, top and bottom. The ticker list takes what the
+// checklist leaves and scrolls on its own; if the window is too short even for
+// the list's minimum, the whole panel scrolls.
+const slidePanel = {
+  position: "sticky",
+  top: 12,
+  height: "calc(100vh - 24px)",
+  boxSizing: "border-box",
+  display: "flex",
+  flexDirection: "column",
+  border: `1px solid ${B.edge}`,
+  borderRadius: 12,
+  background: B.surface,
+  overflowX: "hidden",
+  overflowY: "auto",
+};
+const slidePanelList = { flex: "1 0 0", minHeight: 160, overflowY: "auto", paddingBottom: 6 };
 // the chart toolbar's text buttons
 const tbBtn = {
   fontFamily: TH_CHART.font,
@@ -14601,15 +14611,7 @@ function WatchlistSlides({ dayPicker, onReview }) {
 
       {/* the deck, as a list on the right */}
       <div
-        style={{
-          position: "sticky",
-          top: 12,
-          border: `1px solid ${B.edge}`,
-          borderRadius: 12,
-          background: B.surface,
-          overflow: "hidden",
-          paddingBottom: 6,
-        }}
+        style={slidePanel}
       >
         {/* the entry checklist (SPY), portaled in by SmaugChart */}
         <div ref={setCkEl} />
@@ -14630,20 +14632,22 @@ function WatchlistSlides({ dayPicker, onReview }) {
           <span style={{ marginLeft: "auto" }}>LAST</span>
           <span style={{ width: 58, textAlign: "right" }}>CHG%</span>
         </div>
-        {groups.map((g) => (
-          <div key={g.label}>
-            <div
-              style={{
-                ...eyebrow(B.ghost, 9.5),
-                padding: "8px 12px 3px",
-                borderTop: `1px solid ${B.edgeSoft}`,
-              }}
-            >
-              {g.label.toUpperCase()}
+        <div style={slidePanelList}>
+          {groups.map((g) => (
+            <div key={g.label}>
+              <div
+                style={{
+                  ...eyebrow(B.ghost, 9.5),
+                  padding: "8px 12px 3px",
+                  borderTop: `1px solid ${B.edgeSoft}`,
+                }}
+              >
+                {g.label.toUpperCase()}
+              </div>
+              {g.rows}
             </div>
-            {g.rows}
-          </div>
-        ))}
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -15889,30 +15893,8 @@ export default function Smaug() {
         @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
       `}</style>
 
-      {/* header: just the sign-out button. The logo and wordmark used to live
-          here — the logo absolutely positioned so it could overhang into the
-          sidebar, the wordmark centered — which cost ~94px of full-width page
-          height. Both now stack at the top of the sidebar column instead, so
-          content starts at the very top of the page. */}
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "flex-end",
-            alignItems: "center",
-            gap: 12,
-            marginBottom: 10,
-          }}
-        >
-          {session && (
-            <button
-              onClick={() => supabase.auth.signOut()}
-              style={{ ...retryBtn, padding: "3px 10px", fontSize: 11, flexShrink: 0 }}
-            >
-              Sign out ({session.user.email})
-            </button>
-          )}
-        </div>
-
+      {/* no header bar: the logo, wordmark and sign-out all live in the sidebar
+          so content (the chart above all) starts at the very top of the page */}
         <div style={{ display: "flex", gap: 28, alignItems: "flex-start" }}>
           {/* left sidebar: brand, date, session strip, nav */}
           <div
@@ -16048,6 +16030,15 @@ export default function Smaug() {
                 </div>
               );
             })}
+            {session && (
+              <button
+                onClick={() => supabase.auth.signOut()}
+                title={session.user.email}
+                style={{ ...retryBtn, padding: "3px 10px", fontSize: 11, alignSelf: "flex-start", margin: "16px 0 0 12px" }}
+              >
+                Sign out
+              </button>
+            )}
           </div>
 
           {/* tab content */}
