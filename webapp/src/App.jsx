@@ -13456,6 +13456,124 @@ function EntryChecklist({ ticker, rows, levels, cut, docked = false }) {
   );
 }
 
+// ---------- news strip ----------
+// One line under the chart toolbar: the day's red-folder (high-impact) econ
+// prints from the morning brief's calendar, with a countdown when one is
+// close, and this ticker's earnings when they're within a week. The brief is
+// written by the routine at ~07:00 ET and covers the week, so a reviewed day
+// in that week shows too; an older day has no calendar.
+const briefCal = { p: null, at: 0 };
+function useBriefCalendar() {
+  const [cal, setCal] = useState(null);
+  useEffect(() => {
+    let on = true;
+    // one read per hour for every chart on the page
+    if (!briefCal.p || Date.now() - briefCal.at > 3600_000) {
+      briefCal.at = Date.now();
+      briefCal.p = supabase
+        .from("daily_briefs")
+        .select("econ,earnings,generated_at")
+        .order("generated_at", { ascending: false })
+        .limit(1)
+        .maybeSingle()
+        .then(({ data }) => data || {})
+        .catch(() => {
+          briefCal.p = null;
+          return {};
+        });
+    }
+    briefCal.p.then((d) => on && setCal(d));
+    return () => {
+      on = false;
+    };
+  }, []);
+  return cal;
+}
+
+function NewsStrip({ ticker, snap, focusDate }) {
+  const cal = useBriefCalendar();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
+  const today = etDateOf(now / 1000);
+  const day = focusDate || today;
+  const nowMin = liveEt(now / 1000).mins;
+  const econ = briefRows(cal?.econ, "econ", "events");
+  const covered = econ.some((e) => eventDate(e) === day);
+  const red = econ
+    .filter((e) => eventDate(e) === day && String(e.impact).toLowerCase() === "high")
+    .sort((x, y) => String(x.time_et).localeCompare(String(y.time_et)));
+  const mins = (t) => {
+    const m = /^(\d{1,2}):(\d{2})/.exec(String(t || ""));
+    return m ? +m[1] * 60 + +m[2] : null;
+  };
+  // this ticker's earnings: the scan's next date, and the brief's slot for it
+  const er = snap?.next_earnings;
+  const erDays = er ? wlDaysUntil(er) : null;
+  const erRow = briefRows(cal?.earnings, "earnings", "events").find(
+    (e) => String(e.ticker || "").toUpperCase() === ticker && eventDate(e) === er
+  );
+  const erSoon = erDays != null && erDays >= 0 && erDays <= WL_EARNINGS_SOON_DAYS;
+  const items = red.map((e, k) => {
+    const at = mins(e.time_et);
+    const until = day === today && at != null ? at - nowMin : null;
+    const past = day < today || (until != null && until < 0);
+    const close = until != null && until >= 0 && until <= 30;
+    const col = past ? TH_CHART.axis : close ? (until <= 5 ? TH_CHART.down : "#f5c542") : TH_CHART.text;
+    return (
+      <span
+        key={k}
+        title={[e.event, e.forecast && `forecast ${e.forecast}`, e.previous && `previous ${e.previous}`].filter(Boolean).join(" · ")}
+        style={{ color: col, whiteSpace: "nowrap", cursor: "help", opacity: past ? 0.7 : 1 }}
+      >
+        <span style={{ fontVariantNumeric: "tabular-nums", color: past ? TH_CHART.axis : TH_CHART.down, marginRight: 5 }}>{e.time_et}</span>
+        {e.event}
+        {close && <b style={{ marginLeft: 5 }}>in {until}m</b>}
+      </span>
+    );
+  });
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 16,
+        padding: "5px 14px",
+        borderBottom: `1px solid ${TH_CHART.edge}`,
+        fontFamily: TH_CHART.font,
+        fontSize: 12,
+        color: TH_CHART.axis,
+        overflowX: "auto",
+        whiteSpace: "nowrap",
+      }}
+    >
+      <span title="High-impact (red-folder) US econ releases, from the morning brief's calendar" style={{ cursor: "help" }}>
+        📁
+      </span>
+      {cal == null ? (
+        <span>Loading the calendar…</span>
+      ) : !covered ? (
+        <span>No calendar for this day (the brief covers its own week)</span>
+      ) : items.length ? (
+        items
+      ) : (
+        <span>No red-folder events {day === today ? "today" : "this day"}</span>
+      )}
+      {erSoon && (
+        <span
+          title={`${ticker} reports ${dayLabel(er)}: options carry the report's IV`}
+          style={{ marginLeft: "auto", color: erDays <= 1 ? "#f5c542" : TH_CHART.text, cursor: "help" }}
+        >
+          💸 {ticker} earnings {erDays === 0 ? "today" : erDays === 1 ? "tomorrow" : `in ${erDays} days`}
+          {erRow && earnSlot(erRow.time) ? ` · ${earnSlot(erRow.time)}` : ""}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function SmaugChart({
   ticker,
   chartBars: storedBars,
@@ -13473,6 +13591,7 @@ function SmaugChart({
   title,
   right,
   indicatorMenu = true,
+  news = true, // the red-folder / earnings strip under the toolbar
   checklistEl = null, // a DOM node in the page's side panel: the checklist renders there instead of over the chart
 }) {
   const prefs = useChartPrefs();
@@ -13639,6 +13758,7 @@ function SmaugChart({
         )}
         {right}
       </div>
+      {news && <NewsStrip ticker={ticker} snap={snap} focusDate={focusDate} />}
       {markerNotes.length > 0 && (
         <div style={{ padding: "5px 14px", borderBottom: `1px solid ${TH_CHART.edge}`, fontFamily: TH_CHART.font, fontSize: 12, color: TH_CHART.axis }}>
           {markerNotes.join(" · ")}
