@@ -252,7 +252,7 @@ charts the trader already uses. Conventions:
   it (broke up = Long, down = Short; "Watching" before any close through;
   the trader can click the side to flip it until the level changes). The
   same 8 rows always show as ☑ / ☐ (– when they don't apply yet): At a
-  level, Broke it, Held, Retesting now, Volume (last closed candle: the
+  level (candle within 0.25 × ATR; 1 × ATR was checked half the day), Broke it, Held, Retesting now, Volume (last closed candle: the
   forming one's live volume is IEX only), 1m and 5m EMA 9/21, VWAP side.
   Stop and 2.5R target appear once the first 4 are checked. Click the header
   to collapse it. Time-of-day and news aren't on it. It is a discipline
