@@ -246,13 +246,16 @@ charts the trader already uses. Conventions:
   new live candles (which re-create the chart) restore it instead of snapping
   back, and a "↺ Reset" button appears beside Auto to return to the mode's
   layout. Switching ticker, timeframe or Auto starts fresh.
-- A news strip sits under every `SmaugChart` toolbar (`NewsStrip`): the
-  day's red-folder (high-impact) econ prints from the latest
-  `daily_briefs.econ`, time in red, amber "in Nm" within 30 minutes, red
-  within 5, dimmed once past; and this ticker's earnings on the right when
-  they're within a week (scan's `next_earnings`, slot from the brief), the
-  date dimmed when further out. On the Chart slide it is a line in the
-  header under the ticker instead (`inline`), not a strip on the chart.
+- Red-folder (high-impact) econ releases from the latest `daily_briefs.econ`
+  are dashed red vertical lines on every ticker's intraday chart, on the
+  candle they land in, with the time and name at the top. One still ahead is
+  drawn past the last candle, or as a tag at the right edge when that's off
+  screen. Toggle: "Red-folder news" in the Indicators menu, on by default.
+  The brief covers its own week, so an older reviewed day has none.
+- This ticker's next earnings are one line under the toolbar
+  (`EarningsLine`), dimmed when more than a week out (scan's `next_earnings`,
+  slot from the brief). On the Chart slide it sits in the header under the
+  ticker instead (`inline`).
 - The Chart slide's header is one line: ticker, price and day picker on the
   left, the plan's levels (Trend, Takeover, Support │ price │ Resistance,
   AI over YOU) beside them, wrapping under on a narrow window; then one row
