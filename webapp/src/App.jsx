@@ -11332,25 +11332,51 @@ function thDrawingsPrimitive(state) {
 
 // This ticker's drawings, loaded once and saved as they change. Saving is
 // fire-and-forget: a failed write is logged and the drawing stays on screen.
-function useDrawings(ticker) {
-  const [list, setList] = useState([]);
-  useEffect(() => {
-    setList([]);
-    if (!ticker) return;
-    let gone = false;
-    supabase
-      .from("chart_drawings")
-      .select("id,kind,pts,style")
-      .eq("ticker", ticker)
-      .order("created_at")
-      .then(({ data, error }) => {
-        if (error) console.warn("drawings:", error.message);
-        if (!gone && data) setList(data);
-      });
-    return () => {
-      gone = true;
+// Charts of the same ticker share one list, so a line drawn on the 5m shows on
+// the 1m beside it.
+const NO_DRAWINGS = [];
+const drawStores = new Map();
+function drawStore(ticker) {
+  let st = drawStores.get(ticker);
+  if (!st) {
+    const subs = new Set();
+    let list = NO_DRAWINGS;
+    st = {
+      get: () => list,
+      set: (f) => {
+        list = f(list);
+        subs.forEach((x) => x());
+      },
+      subscribe: (cb) => {
+        subs.add(cb);
+        // reload when a chart opens this ticker afresh
+        if (subs.size === 1 && ticker)
+          supabase
+            .from("chart_drawings")
+            .select("id,kind,pts,style")
+            .eq("ticker", ticker)
+            .order("created_at")
+            .then(({ data, error }) => {
+              if (error) console.warn("drawings:", error.message);
+              if (data) st.set(() => data);
+            });
+        return () => subs.delete(cb);
+      },
     };
-  }, [ticker]);
+    drawStores.set(ticker, st);
+  }
+  return st;
+}
+// the colour new drawings get, remembered across charts
+const drawColorPref = { subs: new Set(), get: () => localStorage.getItem("smaug.draw.color") || DRAW_COLOR };
+const drawColorSub = (cb) => {
+  drawColorPref.subs.add(cb);
+  return () => drawColorPref.subs.delete(cb);
+};
+function useDrawings(ticker) {
+  const store = drawStore(ticker);
+  const list = useSyncExternalStore(store.subscribe, store.get);
+  const setList = store.set;
   const save = (d) => {
     setList((l) => (l.some((x) => x.id === d.id) ? l.map((x) => (x.id === d.id ? d : x)) : [...l, d]));
     supabase
@@ -11367,18 +11393,17 @@ function useDrawings(ticker) {
       .then(({ error }) => error && console.warn("drawing delete:", error.message));
   };
   const removeAll = () => {
-    setList([]);
+    setList(() => []);
     supabase
       .from("chart_drawings")
       .delete()
       .eq("ticker", ticker)
       .then(({ error }) => error && console.warn("drawing delete:", error.message));
   };
-  // the colour new drawings get, remembered across charts
-  const [color, setColorState] = useState(() => localStorage.getItem("smaug.draw.color") || DRAW_COLOR);
+  const color = useSyncExternalStore(drawColorSub, drawColorPref.get);
   const setColor = (c) => {
-    setColorState(c);
     localStorage.setItem("smaug.draw.color", c);
+    drawColorPref.subs.forEach((f) => f());
   };
   // the selected drawing's id, mirrored here from the chart so the toolbar can
   // recolour or delete it
@@ -11585,7 +11610,29 @@ const replayEnd = (t) => (typeof t === "number" ? t : Date.parse(`${t}T21:00:00Z
 const replayKeep = (cut) => (d) => cut == null || replayEnd(d.time) <= cut;
 
 const NO_NEWS = [];
-function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, height = TH_CHART_HEIGHT, aiLabels = false, aiBold = false, view = null, indicators = [], replayCut = null, markers = [], newsEvents = NO_NEWS, onPickTime = null, fixed = false, drawings = null, tool = "cursor", onToolDone = null, resetSeq = 0, onMoved = null }) {
+// The bar a time from another chart falls in: the last one starting at or before
+// it. A daily/weekly time maps to that day's 09:30 ET on an intraday chart.
+function syncBar(bars, time, cut) {
+  if (!bars.length) return null;
+  const daily = typeof bars[0].time === "string";
+  let t = time;
+  if (daily && typeof t === "number") t = etDateOf(t);
+  else if (!daily && typeof t === "string") {
+    const noon = Date.parse(`${t}T12:00:00Z`) / 1000;
+    t = noon + (570 - liveEt(noon).mins) * 60;
+  }
+  // weekly bars are keyed by their Friday, so there it's the first at or after
+  const weekly = daily && bars.length > 1 && Date.parse(bars[1].time) - Date.parse(bars[0].time) > 4 * 86400_000;
+  let at = null;
+  if (weekly) at = bars.find((b) => b.time >= t) || null;
+  else for (let i = bars.length - 1; i >= 0 && !at; i--) if (bars[i].time <= t) at = bars[i];
+  if (!at) return null;
+  // nothing there: a gap in this ticker's bars, or a day this chart doesn't hold
+  if (daily ? !weekly && at.time !== t : t - at.time >= 3600) return null;
+  return replayKeep(cut)(at) ? at : null;
+}
+
+function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, height = TH_CHART_HEIGHT, aiLabels = false, aiBold = false, view = null, indicators = [], replayCut = null, markers = [], newsEvents = NO_NEWS, onPickTime = null, fixed = false, drawings = null, tool = "cursor", onToolDone = null, resetSeq = 0, onMoved = null, indH = TH_PANE_HEIGHT, active = true, sync = null }) {
   const boxRef = useRef(null);
   // drawings: the latest props for the chart's listeners, and the in-progress
   // state (placing, selected, dragging), which outlives a chart re-create
@@ -11656,7 +11703,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
   }));
   const hasVol = indicators.includes("vol") && vols.some((v) => v.value > 0);
   const paneInds = indicators.filter((k) => TH_PANE_INDS.has(k));
-  const key = `${ticker}|${tf}|${bars.length}|${bars[bars.length - 1]?.time}|${focusDate || ""}|${height}|${indicators.join(",")}|${fixed}|${resetSeq}`;
+  const key = `${ticker}|${tf}|${bars.length}|${bars[bars.length - 1]?.time}|${focusDate || ""}|${height}|${indicators.join(",")}|${fixed}|${resetSeq}|${indH}`;
   const shownBars = replayCut == null ? bars : bars.filter(replayKeep(replayCut));
   const last = shownBars[shownBars.length - 1];
 
@@ -11665,7 +11712,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
     if (!box || !bars.length) return;
     const chart = createChart(box, {
       width: box.clientWidth,
-      height: height + paneInds.length * TH_PANE_HEIGHT,
+      height: height + paneInds.length * indH,
       layout: {
         background: { color: TH_CHART.bg },
         textColor: TH_CHART.axis,
@@ -11889,10 +11936,10 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
     });
     if (paneInds.length) {
       // stretch factors split the canvas in proportion: price pane gets
-      // `height`, each indicator TH_PANE_HEIGHT (setHeight alone didn't hold)
+      // `height`, each indicator `indH` (setHeight alone didn't hold)
       const panes = chart.panes();
       panes[0].setStretchFactor(height);
-      paneInds.forEach((_, k) => panes[k + 1]?.setStretchFactor(TH_PANE_HEIGHT));
+      paneInds.forEach((_, k) => panes[k + 1]?.setStretchFactor(indH));
     }
     // a sensible window rather than everything: the focused day's session on
     // intraday (Review), otherwise about the last 120 bars
@@ -11995,7 +12042,28 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
           ? `${t.year}-${String(t.month).padStart(2, "0")}-${String(t.day).padStart(2, "0")}`
           : t;
       setLegend(k != null ? byTime.get(k) || null : null);
+      // only the chart under the pointer leads; the others are being moved by it
+      if (sync && box.matches(":hover")) {
+        const price = param?.point ? series.coordinateToPrice(param.point.y) : null;
+        syncLead(k ?? null, price);
+      }
     };
+    // Crosshair shared across the multi-chart layout. Same ticker: same price.
+    // Another ticker: the close of its bar at that time.
+    const syncLead = (time, price) => sync.forEach((x) => x !== follower && x.move(time, price, ticker));
+    const follower = {
+      move: (time, price, from) => {
+        const at = time == null ? null : syncBar(bars, time, cutRef.current);
+        setLegend(at); // the library sends no move event for a crosshair set in code
+        if (!at) return chart.clearCrosshairPosition();
+        chart.setCrosshairPosition(from === ticker && price != null ? price : at.close, at.time, series);
+      },
+    };
+    const syncLeave = () => syncLead(null, null);
+    if (sync) {
+      sync.add(follower);
+      box.addEventListener("mouseleave", syncLeave);
+    }
     chart.subscribeCrosshairMove(onMove);
     // replay: a click on a (visible, so past) bar moves the cutoff back to it
     const onClick = (param) => {
@@ -12237,6 +12305,9 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
     return () => {
       ro.disconnect();
       chart.unsubscribeCrosshairMove(onMove);
+      sync?.delete(follower);
+      box.removeEventListener("mouseleave", syncLeave);
+      setLegend(null); // a hovered bar of the old chart isn't one of the new chart's
       chart.unsubscribeClick(onClick);
       if (vpRange) chart.timeScale().unsubscribeVisibleLogicalRangeChange(vpRange);
       drawCleanupRef.current?.();
@@ -12258,6 +12329,8 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       seriesRef.current = null;
       volRef.current = null;
       pvRef.current = null;
+      nlRef.current = null; // drawing on a removed chart throws "Object is disposed"
+      liveOverlaysRef.current = [];
       chartRef.current = null;
       markersRef.current = null;
       trackedRef.current = [];
@@ -12303,6 +12376,16 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
     }
     if (boxRef.current) boxRef.current.style.cursor = tool === "cursor" ? "" : "crosshair";
   }, [tool]);
+  // another chart in the layout took over: let go here, so Delete there can't
+  // also remove what was selected on this one
+  useEffect(() => {
+    if (active) return;
+    const st = drawStateRef.current;
+    st.pending = null;
+    st.mode = null;
+    st.selected = null;
+    drawRedrawRef.current?.();
+  }, [active]);
   // Escape lets go (and back to the pointer); Delete removes the selection
   useEffect(() => {
     if (!drawings) return;
@@ -12447,13 +12530,13 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
   const tfLabel = RV_TIMEFRAMES.find(([k]) => k === tf)?.[2] || tf;
   return (
     <div style={{ position: "relative" }}>
-      <div ref={boxRef} style={{ width: "100%", height: height + paneInds.length * TH_PANE_HEIGHT }} />
+      <div ref={boxRef} style={{ width: "100%", height: height + paneInds.length * indH }} />
       {paneInds.map((ind, k) => (
         <div
           key={ind}
           style={{
             position: "absolute",
-            top: height + k * TH_PANE_HEIGHT + 6,
+            top: height + k * indH + 6,
             left: 12,
             zIndex: 2,
             pointerEvents: "none",
@@ -12475,6 +12558,7 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
       ))}
       {shown && (
         <div
+          data-chart={`${ticker} · ${tfLabel}`}
           style={{
             position: "absolute",
             top: 8,
@@ -12487,9 +12571,12 @@ function ThLevelsChart({ ticker, snap, chartBars, draft, sugg, tf, focusDate, he
             whiteSpace: "nowrap",
           }}
         >
-          <span style={{ fontWeight: 600, marginRight: 10 }}>
-            {ticker} · {tfLabel}
-          </span>
+          {/* the multi-chart layout's bars already say it, and its charts are narrow */}
+          {!sync && (
+            <span style={{ fontWeight: 600, marginRight: 10 }}>
+              {ticker} · {tfLabel}
+            </span>
+          )}
           {lv("O", shown.open)}
           {lv("H", shown.high)}
           {lv("L", shown.low)}
@@ -12927,96 +13014,128 @@ const liveMaybeOpen = (sec) => {
   return !["Sat", "Sun"].includes(wd) && mins >= 240 && mins < 962;
 };
 
+// One poll per ticker however many charts show it: the first subscriber starts
+// it, the last one to leave stops it.
+const LIVE_OFF = { rows: null, status: "off", feed: "iex" };
+const liveFeeds = new Map();
+function liveFeed(ticker) {
+  let f = liveFeeds.get(ticker);
+  if (!f) {
+    const subs = new Set();
+    let state = LIVE_OFF;
+    let stop = null;
+    f = {
+      get: () => state,
+      subscribe: (cb) => {
+        subs.add(cb);
+        if (subs.size === 1)
+          stop = startLiveBars(ticker, (next) => {
+            state = next;
+            subs.forEach((x) => x());
+          });
+        return () => {
+          subs.delete(cb);
+          if (subs.size) return;
+          stop();
+          state = LIVE_OFF;
+        };
+      },
+    };
+    liveFeeds.set(ticker, f);
+  }
+  return f;
+}
+const NO_FEED = { get: () => LIVE_OFF, subscribe: () => () => {} };
 function useLiveBars(ticker, enabled) {
-  const [state, setState] = useState({ rows: null, status: "off", feed: "iex" });
-  useEffect(() => {
-    setState({ rows: null, status: "off", feed: "iex" });
-    if (!enabled || !ticker) return;
-    const byTime = new Map(); // minute -> [t, o, h, l, c, v], IEX
-    const sipByTime = new Map(); // the same minute from the full market, once 16m old
-    let since = null; // first minute without a completed bar
-    let sipSince = 0; // first minute without a full-market bar (0: from premarket)
-    let timer = null;
-    let stopped = false;
-    let inflight = false;
-    let errors = 0;
-    let feed = "iex";
-    const later = (ms) => {
-      clearTimeout(timer);
-      timer = setTimeout(poll, ms);
-    };
-    const publish = (status) => {
-      const rows = new Map(byTime);
-      sipByTime.forEach((b, t) => rows.set(t, b));
-      setState({ rows: [...rows.values()].sort((a, b) => a[0] - b[0]), status, feed });
-    };
-    async function poll() {
-      timer = null;
-      if (stopped || inflight) return;
-      if (document.hidden) return; // resumes on visibilitychange
-      const nowS = Date.now() / 1000;
-      if (!liveMaybeOpen(nowS)) {
-        // before 04:00 on a weekday: wait for premarket; otherwise done
-        const { mins, wd } = liveEt(nowS);
-        if (!["Sat", "Sun"].includes(wd) && mins < 240) later((240 - mins) * 60000);
-        else publish(byTime.size ? "closed" : "off");
-        return;
-      }
-      inflight = true;
-      try {
-        const q = `symbol=${encodeURIComponent(ticker)}${since ? `&since=${since}` : ""}&sip_since=${sipSince}`;
-        const { data, error } = await supabase.functions.invoke(`live-bars?${q}`, { method: "GET" });
-        if (stopped) return;
-        if (error) throw error;
-        errors = 0;
-        const s = data.session;
-        (data.bars || []).forEach((b) => {
-          byTime.set(b[0], [...b.slice(0, 6), LIVE_IEX]);
-          since = Math.max(since || 0, b[0] + 60);
-        });
-        // Yahoo's completed minutes are full-market: final, like SIP's
-        feed = data.feed || "iex";
-        (data.full || []).forEach((b) => {
-          sipByTime.set(b[0], [...b.slice(0, 6), LIVE_SIP]);
-          since = Math.max(since || 0, b[0] + 60);
-        });
-        if (data.forming) byTime.set(data.forming[0], [...data.forming, LIVE_IEX]);
-        if (data.sip) {
-          data.sip.forEach((b) => sipByTime.set(b[0], [...b.slice(0, 6), LIVE_SIP]));
-          sipSince = data.sip_through;
-        }
-        if (!s) return publish("off"); // holiday
-        if (since == null) since = s.pre;
-        const now = data.now;
-        if (now < s.pre) return later((s.pre - now) * 1000), publish("off");
-        if (now < s.open) return later(Math.min(LIVE_PRE_MS, (s.open - now) * 1000 + 500)), publish("pre");
-        // one last poll just after the close picks up the final minute
-        if (now < s.close + 90) return later(now < s.close ? LIVE_RTH_MS : (s.close + 90 - now) * 1000), publish("live");
-        publish("closed");
-      } catch (e) {
-        if (stopped) return;
-        errors += 1;
-        console.warn("live-bars:", e?.message || e);
-        // a 401 means no session or the wrong user: don't keep knocking
-        if (e?.context?.status === 401) return publish("off");
-        later(LIVE_ERR_MS * Math.min(errors, 4));
-        publish("error");
-      } finally {
-        inflight = false;
-      }
+  const f = enabled && ticker ? liveFeed(ticker) : NO_FEED;
+  return useSyncExternalStore(f.subscribe, f.get);
+}
+
+// polls one ticker, handing each new {rows, status, feed} to `emit`; returns stop()
+function startLiveBars(ticker, emit) {
+  const byTime = new Map(); // minute -> [t, o, h, l, c, v], IEX
+  const sipByTime = new Map(); // the same minute from the full market, once 16m old
+  let since = null; // first minute without a completed bar
+  let sipSince = 0; // first minute without a full-market bar (0: from premarket)
+  let timer = null;
+  let stopped = false;
+  let inflight = false;
+  let errors = 0;
+  let feed = "iex";
+  const later = (ms) => {
+    clearTimeout(timer);
+    timer = setTimeout(poll, ms);
+  };
+  const publish = (status) => {
+    const rows = new Map(byTime);
+    sipByTime.forEach((b, t) => rows.set(t, b));
+    emit({ rows: [...rows.values()].sort((a, b) => a[0] - b[0]), status, feed });
+  };
+  async function poll() {
+    timer = null;
+    if (stopped || inflight) return;
+    if (document.hidden) return; // resumes on visibilitychange
+    const nowS = Date.now() / 1000;
+    if (!liveMaybeOpen(nowS)) {
+      // before 04:00 on a weekday: wait for premarket; otherwise done
+      const { mins, wd } = liveEt(nowS);
+      if (!["Sat", "Sun"].includes(wd) && mins < 240) later((240 - mins) * 60000);
+      else publish(byTime.size ? "closed" : "off");
+      return;
     }
-    const onVis = () => {
-      if (!document.hidden && !stopped && !timer) poll();
-    };
-    document.addEventListener("visibilitychange", onVis);
-    poll();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVis);
-    };
-  }, [ticker, enabled]);
-  return state;
+    inflight = true;
+    try {
+      const q = `symbol=${encodeURIComponent(ticker)}${since ? `&since=${since}` : ""}&sip_since=${sipSince}`;
+      const { data, error } = await supabase.functions.invoke(`live-bars?${q}`, { method: "GET" });
+      if (stopped) return;
+      if (error) throw error;
+      errors = 0;
+      const s = data.session;
+      (data.bars || []).forEach((b) => {
+        byTime.set(b[0], [...b.slice(0, 6), LIVE_IEX]);
+        since = Math.max(since || 0, b[0] + 60);
+      });
+      // Yahoo's completed minutes are full-market: final, like SIP's
+      feed = data.feed || "iex";
+      (data.full || []).forEach((b) => {
+        sipByTime.set(b[0], [...b.slice(0, 6), LIVE_SIP]);
+        since = Math.max(since || 0, b[0] + 60);
+      });
+      if (data.forming) byTime.set(data.forming[0], [...data.forming, LIVE_IEX]);
+      if (data.sip) {
+        data.sip.forEach((b) => sipByTime.set(b[0], [...b.slice(0, 6), LIVE_SIP]));
+        sipSince = data.sip_through;
+      }
+      if (!s) return publish("off"); // holiday
+      if (since == null) since = s.pre;
+      const now = data.now;
+      if (now < s.pre) return later((s.pre - now) * 1000), publish("off");
+      if (now < s.open) return later(Math.min(LIVE_PRE_MS, (s.open - now) * 1000 + 500)), publish("pre");
+      // one last poll just after the close picks up the final minute
+      if (now < s.close + 90) return later(now < s.close ? LIVE_RTH_MS : (s.close + 90 - now) * 1000), publish("live");
+      publish("closed");
+    } catch (e) {
+      if (stopped) return;
+      errors += 1;
+      console.warn("live-bars:", e?.message || e);
+      // a 401 means no session or the wrong user: don't keep knocking
+      if (e?.context?.status === 401) return publish("off");
+      later(LIVE_ERR_MS * Math.min(errors, 4));
+      publish("error");
+    } finally {
+      inflight = false;
+    }
+  }
+  const onVis = () => {
+    if (!document.hidden && !stopped && !timer) poll();
+  };
+  document.addEventListener("visibilitychange", onVis);
+  poll();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    document.removeEventListener("visibilitychange", onVis);
+  };
 }
 
 // Live 1m rows folded into every timeframe the chart has, after the stored
@@ -13666,6 +13785,10 @@ function SmaugChart({
   indicatorMenu = true,
   news = true, // the earnings line under the toolbar
   checklistEl = null, // a DOM node in the page's side panel: the checklist renders there instead of over the chart
+  // One chart of the multi-chart layout (MultiChart). Its toolbars and checklist
+  // aren't drawn on it: the active chart puts them in the layout's shared slots.
+  // {active, toolbarEl, drawEl, tool, setTool, replay, sync, indH}
+  frame = null,
 }) {
   const prefs = useChartPrefs();
   const tf = tfProp ?? prefs.tf;
@@ -13677,7 +13800,9 @@ function SmaugChart({
   const live = useLiveBars(ticker, !focusDate && !!storedBars);
   const drawings = useDrawings(ticker);
   const redFolder = useRedFolder();
-  const [tool, setTool] = useState("cursor");
+  const [ownTool, setOwnTool] = useState("cursor");
+  const tool = frame ? frame.tool : ownTool;
+  const setTool = frame ? frame.setTool : setOwnTool;
   // autoscale on (fit every candle) or off (fixed candle width and price span),
   // remembered across charts and visits
   const [autoScale, setAutoScale] = useState(() => {
@@ -13701,7 +13826,12 @@ function SmaugChart({
     });
   };
   const chartBars = useMemo(() => mergeLiveBars(storedBars, live.rows), [storedBars, live.rows]);
-  const replay = useReplay(chartBars?.[tf], focusDate, `${ticker}|${focusDate || ""}`);
+  const replay = useReplay(
+    chartBars?.[tf],
+    focusDate,
+    `${ticker}|${focusDate || ""}`,
+    frame && { ...frame.replay, driver: frame.active, startRows: chartBars?.["1"] }
+  );
   const { markers: signalMarkers, notes: markerNotes, patterns } = useChartMarkers(ticker, focusDate, inds, chartBars?.["1"] || chartBars?.[tf]);
   // Pattern badges on the last 3 closed candles only, like the Pine labels
   // (the replay's candle counts as closed: replay steps whole bars). The
@@ -13736,8 +13866,8 @@ function SmaugChart({
   const ckLevelList = useMemo(() => ckLevels(draft, sugg, snap), [draft, sugg, snap]);
   const sep = <span style={{ width: 1, height: 18, background: TH_CHART.edge, margin: "0 6px", flex: "none" }} />;
   const paneCount = inds.filter((k) => TH_PANE_INDS.has(k)).length;
-  return (
-    <div style={{ background: TH_CHART.bg }}>
+  const indH = frame?.indH ?? TH_PANE_HEIGHT;
+  const toolbar = (
       <div
         style={{
           display: "flex",
@@ -13832,8 +13962,12 @@ function SmaugChart({
         )}
         {right}
       </div>
+  );
+  return (
+    <div style={{ background: TH_CHART.bg }}>
+      {!frame ? toolbar : frame.active && frame.toolbarEl ? createPortal(toolbar, frame.toolbarEl) : null}
       {news && <EarningsLine ticker={ticker} snap={snap} />}
-      {markerNotes.length > 0 && (
+      {!frame && markerNotes.length > 0 && (
         <div style={{ padding: "5px 14px", borderBottom: `1px solid ${TH_CHART.edge}`, fontFamily: TH_CHART.font, fontSize: 12, color: TH_CHART.axis }}>
           {markerNotes.join(" · ")}
         </div>
@@ -13841,7 +13975,7 @@ function SmaugChart({
       {loading ? (
         <div
           style={{
-            height: height + paneCount * TH_PANE_HEIGHT,
+            height: height + paneCount * indH,
             display: "grid",
             placeItems: "center",
             color: B.ghost,
@@ -13852,7 +13986,11 @@ function SmaugChart({
         </div>
       ) : (
         <div style={{ display: "flex" }}>
-        <DrawToolbar tool={tool} setTool={setTool} drawings={drawings} />
+        {!frame ? (
+          <DrawToolbar tool={tool} setTool={setTool} drawings={drawings} />
+        ) : frame.active && frame.drawEl ? (
+          createPortal(<DrawToolbar tool={tool} setTool={setTool} drawings={drawings} />, frame.drawEl)
+        ) : null}
         <div style={{ flex: 1, minWidth: 0, position: "relative" }}>
         <ThLevelsChart
           ticker={ticker}
@@ -13877,8 +14015,11 @@ function SmaugChart({
           drawings={drawings}
           tool={tool}
           onToolDone={() => setTool("cursor")}
+          indH={indH}
+          active={!frame || frame.active}
+          sync={frame?.sync}
         />
-        {checklist &&
+        {checklist && (!frame || frame.active) &&
           (checklistEl ? (
             createPortal(<EntryChecklist docked ticker={ticker} rows={chartBars?.["1"]} levels={ckLevelList} cut={replay.cut} />, checklistEl)
           ) : (
@@ -14071,19 +14212,30 @@ const REPLAY_SPEEDS = [
   [3, "3×", 333],
   [10, "10×", 100],
 ];
-function useReplay(rows, focusDate, resetKey) {
+function useReplayState() {
   const [cut, setCut] = useState(null);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
+  return { cut, setCut, playing, setPlaying, speed, setSpeed };
+}
+// `shared` ({...useReplayState(), driver, startRows}) is the multi-chart
+// layout's: every chart reads one cutoff, and only the active one (`driver`)
+// steps it. It starts from `startRows` (the 1m), so starting from a daily chart
+// still lands on an open rather than weeks back.
+function useReplay(rows, focusDate, resetKey, shared = null) {
+  const own = useReplayState();
+  const { cut, setCut, playing, setPlaying, speed, setSpeed } = shared || own;
+  const drives = !shared || shared.driver;
   const times = (rows || []).filter((b) => b && b[4] != null).map((b) => replayEnd(b[0]));
   const timesRef = useRef(times);
   timesRef.current = times;
 
   // leaving the ticker or day ends the replay
   useEffect(() => {
+    if (shared) return; // the layout ends its own
     setCut(null);
     setPlaying(false);
-  }, [resetKey]);
+  }, [resetKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const step = (d) =>
     setCut((c) => {
@@ -14102,7 +14254,7 @@ function useReplay(rows, focusDate, resetKey) {
   // 09:30 ET on the focused day, else on the latest day loaded
   // (daily/weekly bars: 40% in, since a day has one bar)
   const startAt = () => {
-    const t = timesRef.current;
+    const t = shared?.startRows?.length ? shared.startRows.filter((b) => b && b[4] != null).map((b) => b[0]) : timesRef.current;
     if (!t.length) return null;
     const rth = (x) => {
       const hm = new Date(x * 1000).toLocaleTimeString("en-GB", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit" });
@@ -14124,14 +14276,14 @@ function useReplay(rows, focusDate, resetKey) {
   };
 
   useEffect(() => {
-    if (!playing) return;
+    if (!playing || !drives) return;
     const ms = REPLAY_SPEEDS.find(([k]) => k === speed)?.[2] || 1000;
     const id = setInterval(() => step(1), ms);
     return () => clearInterval(id);
-  }, [playing, speed]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [playing, speed, drives]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (cut == null) return;
+    if (cut == null || !drives) return;
     const onKey = (e) => {
       const tag = (e.target.tagName || "").toLowerCase();
       if (["input", "textarea", "select"].includes(tag) || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -14144,7 +14296,7 @@ function useReplay(rows, focusDate, resetKey) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [cut == null]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cut == null, drives]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // jump to a time (slider, chart click, day picker); pauses playback
   const jump = (t) => {
@@ -14342,6 +14494,337 @@ function ChartTab({ review = false }) {
   );
 }
 
+// ---------- multi-chart layout (Chart) ----------
+// 1, 2 or 4 charts, remembered in this browser with what each one shows.
+const CHART_LAYOUT_KEY = "smaug.chart.layout";
+const LAYOUT_DEFAULT = { n: 1, mode: "timeframes", tfs: { 2: ["1", "5"], 4: ["1", "5", "15", "D"] }, picks: [] };
+function readChartLayout() {
+  try {
+    const v = JSON.parse(localStorage.getItem(CHART_LAYOUT_KEY) || "{}");
+    const okTf = (x) => TH_TIMEFRAMES.some(([k]) => k === x);
+    const tfs = (n) => (v.tfs?.[n]?.length === n && v.tfs[n].every(okTf) ? v.tfs[n] : LAYOUT_DEFAULT.tfs[n]);
+    return {
+      n: [1, 2, 4].includes(v.n) ? v.n : 1,
+      mode: v.mode === "tickers" ? "tickers" : "timeframes",
+      tfs: { 2: tfs(2), 4: tfs(4) },
+      picks: Array.isArray(v.picks) ? v.picks.filter((x) => typeof x === "string") : [],
+    };
+  } catch {
+    return LAYOUT_DEFAULT;
+  }
+}
+function useChartLayout() {
+  const [state, setState] = useState(readChartLayout);
+  const patch = (f) =>
+    setState((cur) => {
+      const next = { ...cur, ...f(cur) };
+      try {
+        localStorage.setItem(CHART_LAYOUT_KEY, JSON.stringify(next));
+      } catch {
+        // not persisted
+      }
+      return next;
+    });
+  return {
+    ...state,
+    setN: (n) => patch(() => ({ n })),
+    setMode: (mode) => patch(() => ({ mode })),
+    setTf: (k, v) => patch((c) => ({ tfs: { ...c.tfs, [c.n]: c.tfs[c.n].map((x, j) => (j === k ? v : x)) } })),
+    // keep the names beyond this layout's slots, so 4 → 2 → 4 brings them back
+    setPicks: (list) => patch((c) => ({ picks: [...list, ...c.picks.slice(list.length).filter((t) => !list.includes(t))] })),
+  };
+}
+// Compare's tickers: the benchmark, then the saved picks still on the watchlist,
+// then the list in its own order (hot first within a section), skipped ones last.
+function comparePicks(order, bench, picks, n, plans) {
+  const names = order.map((w) => w.ticker);
+  const rest = [...names].sort((a, b) => !!plans[a]?.skipped - !!plans[b]?.skipped);
+  return [...new Set([bench, ...picks.filter((t) => names.includes(t)), ...rest])].filter(Boolean).slice(0, n);
+}
+
+function LayoutSwitch({ layout }) {
+  const btn = (on, label, tip, onClick) => (
+    <button
+      key={label}
+      onClick={onClick}
+      title={tip}
+      aria-pressed={on}
+      style={{
+        ...tbBtn,
+        padding: "4px 8px",
+        color: on ? TH_CHART.sel : TH_CHART.axis,
+        background: on ? TH_CHART.selBg : "transparent",
+      }}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+      {layout.n > 1 && (
+        <>
+          {btn(layout.mode === "timeframes", "One ticker", "Every chart shows the same ticker, each on its own timeframe", () =>
+            layout.setMode("timeframes")
+          )}
+          {btn(layout.mode === "tickers", "Compare", "The benchmark, then the tickers you're watching, all on one timeframe", () =>
+            layout.setMode("tickers")
+          )}
+          <span style={{ width: 1, height: 18, background: TH_CHART.edge, margin: "0 6px" }} />
+        </>
+      )}
+      <span style={{ color: TH_CHART.axis, fontSize: 12, marginRight: 2 }}>Charts</span>
+      {[1, 2, 4].map((n) => btn(layout.n === n, String(n), n === 1 ? "One chart, with the full plan" : `${n} charts`, () => layout.setN(n)))}
+    </span>
+  );
+}
+
+// The plan, on one line: with several charts up the height goes to them. Your
+// level where you've set one, else the AI's, dimmer (as on the chart, where
+// yours are solid and the AI's dashed).
+function MultiHead({ item, snap, plan, sugg, dayPicker, onEdit }) {
+  const q = paneQuote(snap, useLiveBars(item.ticker, true), etToday());
+  const level = (f) => {
+    const mine = plan?.[f];
+    const v = mine != null ? Number(mine).toFixed(2) : sugg[f];
+    if (!v) return null;
+    return (
+      <span
+        key={f}
+        title={`${f.toUpperCase()} · ${mine != null ? "yours" : sugg.source || "AI levels"}`}
+        style={{ color: mine != null ? B.ink : B.dim, fontWeight: mine != null ? 700 : 500 }}
+      >
+        {v}
+      </span>
+    );
+  };
+  const side = (label, color, fields) => {
+    const list = fields.map(level).filter(Boolean);
+    return list.length ? (
+      <span style={{ display: "inline-flex", alignItems: "baseline", gap: 8, fontSize: 13, fontVariantNumeric: "tabular-nums" }}>
+        <span style={eyebrow(color, 10)}>{label}</span>
+        {list}
+      </span>
+    ) : null;
+  };
+  return (
+    <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px 16px", padding: "8px 16px", borderBottom: `1px solid ${B.edgeSoft}` }}>
+      <span style={{ display: "inline-flex", alignItems: "baseline", gap: 8 }}>
+        <span style={{ fontSize: 20, fontWeight: 800, color: B.blue }}>{item.ticker}</span>
+        {q && <span style={{ fontSize: 15, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{wlMoney(q.price)}</span>}
+        {q && <WbChange row={{ price: q.price, prev_close: snap.prev_close }} />}
+      </span>
+      {dayPicker}
+      {side("SUPPORT", B.green, TH_SUPPORT_LADDER)}
+      {side("RESISTANCE", B.red, TH_RESIST_LADDER)}
+      <button onClick={onEdit} title="Back to one chart, where the levels and your read can be edited" style={{ ...wbBtn, marginLeft: "auto" }}>
+        EDIT PLAN
+      </button>
+    </div>
+  );
+}
+
+// Last price and day change. Live once today's candles are in (and today's scan
+// gave the prior close to measure from), else the scan's own numbers. `live`
+// says which, so RS never subtracts one kind from the other.
+function paneQuote(snap, feed, today) {
+  if (!snap || snap.error) return null;
+  const last = feed.rows?.length && snap.run_date === today ? feed.rows[feed.rows.length - 1][4] : null;
+  const price = last ?? snap.price;
+  if (price == null) return null;
+  return { price: Number(price), chg: snap.prev_close ? (price / snap.prev_close - 1) * 100 : null, live: last != null };
+}
+
+const MULTI_GAP = 4;
+const MULTI_BAR = 30; // each chart's own title bar
+const MULTI_MIN = { 2: 260, 4: 170 }; // candles, before indicator panes
+const MULTI_IND = { 2: 90, 4: 56 }; // each RSI/MACD pane
+
+function MultiChart({ panes, compare, benchTicker, active, onActivate, order, snaps, plans, charts, inds, onToggleInd, onTf, onTicker, checklistEl, right }) {
+  const [toolbarEl, setToolbarEl] = useState(null);
+  const [drawEl, setDrawEl] = useState(null);
+  const [tool, setTool] = useState("cursor");
+  const replay = useReplayState();
+  const [sync] = useState(() => new Set()); // the charts whose crosshairs move together
+  const n = panes.length > 2 ? 4 : 2;
+  const rows = n / 2;
+
+  // fill the window below the toolbar, like the single chart
+  const gridRef = useRef(null);
+  const [box, setBox] = useState({ vh: window.innerHeight, top: 150 });
+  useLayoutEffect(() => {
+    const measure = () => {
+      const el = gridRef.current;
+      if (!el) return;
+      const top = Math.round(el.getBoundingClientRect().top + window.scrollY);
+      setBox((b) => (b.top === top && b.vh === window.innerHeight ? b : { vh: window.innerHeight, top }));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    // the toolbar wraps onto a second row when it runs out of width
+    const ro = new ResizeObserver(measure);
+    if (toolbarEl) ro.observe(toolbarEl);
+    return () => {
+      window.removeEventListener("resize", measure);
+      ro.disconnect();
+    };
+  }, [toolbarEl]);
+  const indH = MULTI_IND[n];
+  const indCount = inds.filter((k) => TH_PANE_INDS.has(k)).length;
+  const cell = Math.floor((box.vh - box.top - 14 - MULTI_GAP * (rows - 1)) / rows);
+  const height = Math.max(MULTI_MIN[n], cell - MULTI_BAR - 2 - indCount * indH);
+
+  return (
+    <div>
+      <div ref={setToolbarEl} />
+      <div style={{ display: "flex", background: TH_CHART.bg }}>
+        <div ref={setDrawEl} style={{ flex: "none", display: "flex" }} />
+        <div
+          ref={gridRef}
+          style={{ flex: 1, minWidth: 0, display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: MULTI_GAP, background: B.edge }}
+        >
+          {panes.map((p, k) => (
+            <ChartPane
+              key={k}
+              pane={p}
+              compare={compare}
+              bench={compare && k === 0}
+              benchTicker={benchTicker}
+              isActive={k === active}
+              onActivate={() => onActivate(k)}
+              order={order}
+              snaps={snaps}
+              plan={plans[p.ticker]}
+              charts={charts}
+              height={height}
+              inds={inds}
+              onToggleInd={onToggleInd}
+              onTf={(v) => onTf(k, v)}
+              onTicker={(v) => onTicker(k, v)}
+              checklistEl={checklistEl}
+              right={right}
+              frame={{ active: k === active, toolbarEl, drawEl, tool, setTool, replay, sync, indH }}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ChartPane({ pane, compare, bench, benchTicker, isActive, onActivate, order, snaps, plan, charts, height, inds, onToggleInd, onTf, onTicker, checklistEl, right, frame }) {
+  const { ticker, tf } = pane;
+  const snap = snaps[ticker] || null;
+  const stored = charts[ticker]?.bars;
+  const today = etToday();
+  const feed = useLiveBars(ticker, !!stored);
+  const benchFeed = useLiveBars(benchTicker, compare && !!charts[benchTicker]?.bars);
+  const sugg = useMemo(() => thSuggest(snap), [snap]);
+  const draft = useMemo(() => thToDraft(plan), [plan]);
+  // a replay shows only what was known then, so today's price and RS go away
+  const replaying = frame.replay.cut != null;
+  const q = replaying ? null : paneQuote(snap, feed, today);
+  const bq = replaying || !compare || bench ? null : paneQuote(snaps[benchTicker], benchFeed, today);
+  const rs = q?.chg != null && bq?.chg != null && q.live === bq.live ? q.chg - bq.chg : null;
+  const signed = (v) => `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(2)}`;
+  const pick = {
+    ...tbBtn,
+    background: TH_CHART.bg,
+    color: TH_CHART.text,
+    padding: "2px 4px",
+    fontSize: 13,
+    cursor: "pointer",
+  };
+  return (
+    <div
+      onPointerDownCapture={onActivate}
+      style={{
+        background: TH_CHART.bg,
+        minWidth: 0,
+        // inside the cell, so the outline never shifts the chart
+        boxShadow: isActive ? `inset 0 0 0 1px ${B.blue}` : "none",
+        padding: 1,
+      }}
+    >
+      <div
+        style={{
+          height: MULTI_BAR,
+          boxSizing: "border-box",
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          padding: "0 8px",
+          fontFamily: TH_CHART.font,
+          fontSize: 13,
+          fontVariantNumeric: "tabular-nums",
+          whiteSpace: "nowrap",
+          overflow: "hidden",
+          borderBottom: `1px solid ${TH_CHART.edge}`,
+        }}
+      >
+        {compare && !bench ? (
+          <select value={ticker} onChange={(e) => onTicker(e.target.value)} aria-label="Ticker" style={{ ...pick, fontWeight: 700 }}>
+            {order
+              .filter((w) => w.ticker !== benchTicker)
+              .map((w) => (
+                <option key={w.ticker} value={w.ticker}>
+                  {w.ticker}
+                </option>
+              ))}
+          </select>
+        ) : (
+          <span style={{ fontWeight: 700, color: TH_CHART.text, padding: "0 4px" }}>{ticker}</span>
+        )}
+        {bench && (
+          <span title="What the other charts' RS is measured against: the first Benchmark on your watchlist" style={eyebrow(B.faint, 9.5)}>
+            BENCHMARK
+          </span>
+        )}
+        {!compare && (
+          <select value={tf} onChange={(e) => onTf(e.target.value)} aria-label="Timeframe" style={pick}>
+            {TH_TIMEFRAMES.map(([k, , label]) => (
+              <option key={k} value={k}>
+                {label}
+              </option>
+            ))}
+          </select>
+        )}
+        {compare && q && (
+          <>
+            <span style={{ color: TH_CHART.text }}>{q.price.toFixed(2)}</span>
+            {q.chg != null && <span style={{ color: q.chg >= 0 ? B.green : B.red }}>{signed(q.chg)}%</span>}
+          </>
+        )}
+        {rs != null && (
+          <span
+            title={`Relative strength: ${ticker}'s day change minus ${benchTicker}'s, in percentage points`}
+            style={{ marginLeft: "auto", fontWeight: 700, color: rs >= 0 ? B.green : B.red }}
+          >
+            <span style={{ ...eyebrow(B.faint, 9.5), marginRight: 5 }}>RS</span>
+            {signed(rs)}
+          </span>
+        )}
+      </div>
+      <SmaugChart
+        ticker={ticker}
+        chartBars={stored}
+        snap={snap}
+        sugg={sugg}
+        draft={draft}
+        height={height}
+        loading={charts[ticker] === undefined && !["W", "D"].includes(tf)}
+        tf={tf}
+        onTf={onTf}
+        inds={inds}
+        onToggleInd={onToggleInd}
+        checklistEl={checklistEl}
+        news={false}
+        right={right}
+        frame={frame}
+      />
+    </div>
+  );
+}
+
 function WatchlistSlides({ dayPicker, onReview }) {
   const [ckEl, setCkEl] = useState(null); // the side panel's slot for the entry checklist
   const th = useThesisData();
@@ -14349,7 +14832,12 @@ function WatchlistSlides({ dayPicker, onReview }) {
   const [idx, setIdx] = useState(0);
   const [draft, setDraft] = useState(null);
   const [skipError, setSkipError] = useState(null);
-  const { tf, pickTf, inds, toggleInd } = useChartPrefs();
+  const { tf: tf1, pickTf: pickTf1, inds, toggleInd } = useChartPrefs();
+  const layout = useChartLayout();
+  const multi = layout.n > 1;
+  const compare = multi && layout.mode === "tickers";
+  const [activeRaw, setActive] = useState(0);
+  const active = Math.min(activeRaw, layout.n - 1);
   const tfStep = (d) => {
     const k = TH_TIMEFRAMES.findIndex(([x]) => x === tf);
     const next = TH_TIMEFRAMES[k + d];
@@ -14365,6 +14853,40 @@ function WatchlistSlides({ dayPicker, onReview }) {
   const i = Math.min(idx, Math.max(n - 1, 0));
   const item = order[i];
   const ticker = item?.ticker;
+  // what each chart shows. "One ticker": the same name on several timeframes.
+  // "Compare": the benchmark first, then names being watched, on one timeframe.
+  const benchTicker = (order.find((w) => w.tier === "benchmark") || order.find((w) => w.ticker === "SPY") || order[0])?.ticker;
+  const panes = compare
+    ? comparePicks(order, benchTicker, layout.picks, layout.n, plans).map((t) => ({ ticker: t, tf: tf1 }))
+    : multi
+    ? layout.tfs[layout.n].map((x) => ({ ticker, tf: x }))
+    : [{ ticker, tf: tf1 }];
+  const act = Math.min(active, panes.length - 1);
+  const tf = panes[act]?.tf ?? tf1;
+  const pickTf = (v) => (multi && !compare ? layout.setTf(active, v) : pickTf1(v));
+  const show = (t) => setIdx(Math.max(0, order.findIndex((w) => w.ticker === t)));
+  // Compare: put a name in the active chart. The benchmark's chart never
+  // changes, so from there it goes to the next one; a name already up is just
+  // made active.
+  const pickTicker = (t, at = act) => {
+    if (compare) {
+      const up = panes.findIndex((p) => p.ticker === t);
+      const slot = up >= 0 ? up : Math.max(1, at);
+      if (up < 0) layout.setPicks(panes.slice(1).map((p, k) => (k + 1 === slot ? t : p.ticker)));
+      setActive(slot);
+    }
+    show(t);
+  };
+  const activate = (k) => {
+    if (k === act) return;
+    setActive(k);
+    if (compare) show(panes[k].ticker);
+  };
+  // entering Compare, or the list loading into it: the header and side list
+  // follow the active chart
+  useEffect(() => {
+    if (compare && panes[act] && panes[act].ticker !== ticker) show(panes[act].ticker);
+  }, [compare, n > 0, act, panes[act]?.ticker]); // eslint-disable-line react-hooks/exhaustive-deps
   const doneCount = order.filter((w) => plans[w.ticker]?.skipped || thPlanned(plans[w.ticker])).length;
 
   // load this slide's bars and the next one's, so paging feels instant
@@ -14372,10 +14894,11 @@ function WatchlistSlides({ dayPicker, onReview }) {
     if (!n) return;
     th.loadChart(order[i]?.ticker);
     th.loadChart(order[i + 1]?.ticker);
-  }, [i, n]); // eslint-disable-line react-hooks/exhaustive-deps
+    panes.forEach((p) => th.loadChart(p.ticker));
+  }, [i, n, panes.map((p) => p.ticker).join()]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => setDraft(null), [ticker]);
 
-  const go = (d) => setIdx(Math.max(0, Math.min(n - 1, i + d)));
+  const go = (d) => order[i + d] && pickTicker(order[i + d].ticker);
 
   const [chartWrap, chartH] = useFitChartHeight(inds);
 
@@ -14438,7 +14961,7 @@ function WatchlistSlides({ dayPicker, onReview }) {
     return (
       <button
         key={w.ticker}
-        onClick={() => setIdx(k)}
+        onClick={() => pickTicker(w.ticker)}
         title={`${w.ticker} · ${groupLabel(w)}${p?.skipped ? " · skipped" : done ? " · thesis written" : ""}`}
         style={{
           display: "flex",
@@ -14487,6 +15010,44 @@ function WatchlistSlides({ dayPicker, onReview }) {
     groups[groups.length - 1].rows.push(listRow(w, k));
   });
 
+  const toolbarRight = (
+    <>
+      <LayoutSwitch layout={layout} />
+      {!multi && (
+        <>
+          <span style={{ color: TH_CHART.axis, fontSize: 12, margin: "0 10px" }}>╌ AI · ━ you</span>
+          <TvLink ticker={ticker} />
+        </>
+      )}
+      <span style={{ width: 1, height: 18, background: TH_CHART.edge, margin: "0 6px" }} />
+      {skipError && <span style={{ color: B.red, fontSize: 12, marginRight: 6 }}>{skipError}</span>}
+      <button
+        onClick={skip}
+        style={tbBtn}
+        title={plan?.skipped ? "Plan this one after all" : "Not planning this one today; move on"}
+      >
+        {plan?.skipped ? "Unskip" : "Skip"}
+      </button>
+      <button onClick={() => go(-1)} disabled={i === 0} style={{ ...tbBtn, opacity: i === 0 ? 0.35 : 1 }} title="Previous ticker (←)">
+        ‹
+      </button>
+      <span
+        style={{ color: TH_CHART.axis, fontSize: 12, fontVariantNumeric: "tabular-nums" }}
+        title="↑ ↓ or 1–6 switch timeframe · ← → next ticker"
+      >
+        {i + 1} / {n}
+      </span>
+      <button
+        onClick={() => go(1)}
+        disabled={i === n - 1}
+        style={{ ...tbBtn, opacity: i === n - 1 ? 0.35 : 1 }}
+        title="Next ticker (→)"
+      >
+        ›
+      </button>
+    </>
+  );
+
   return (
     <div
       style={{
@@ -14508,6 +15069,9 @@ function WatchlistSlides({ dayPicker, onReview }) {
         }}
       >
         {/* slide header: ticker and the plan's levels on one line, the read under them */}
+        {multi ? (
+          <MultiHead item={item} snap={snap} plan={plan} sugg={sugg} dayPicker={dayPicker} onEdit={() => layout.setN(1)} />
+        ) : (
         <div style={{ padding: "14px 20px 10px" }}>
           <ThPlanStrip
             head={
@@ -14543,7 +15107,27 @@ function WatchlistSlides({ dayPicker, onReview }) {
             aiRead={why}
           />
         </div>
+        )}
 
+        {multi ? (
+          <MultiChart
+            panes={panes}
+            compare={compare}
+            benchTicker={benchTicker}
+            active={act}
+            onActivate={activate}
+            order={order}
+            snaps={snaps}
+            plans={plans}
+            charts={th.charts}
+            inds={inds}
+            onToggleInd={toggleInd}
+            onTf={(k, v) => (compare ? pickTf1(v) : layout.setTf(k, v))}
+            onTicker={(k, v) => pickTicker(v, k)}
+            checklistEl={ckEl}
+            right={toolbarRight}
+          />
+        ) : (
         <div ref={chartWrap} style={{ borderTop: `1px solid ${B.edgeSoft}` }}>
           <SmaugChart
             ticker={ticker}
@@ -14559,40 +15143,10 @@ function WatchlistSlides({ dayPicker, onReview }) {
             onToggleInd={toggleInd}
             checklistEl={ckEl}
             news={false}
-            right={
-              <>
-                <span style={{ color: TH_CHART.axis, fontSize: 12, marginRight: 10 }}>╌ AI · ━ you</span>
-                <TvLink ticker={ticker} />
-                <span style={{ width: 1, height: 18, background: TH_CHART.edge, margin: "0 6px" }} />
-                {skipError && <span style={{ color: B.red, fontSize: 12, marginRight: 6 }}>{skipError}</span>}
-                <button
-                  onClick={skip}
-                  style={tbBtn}
-                  title={plan?.skipped ? "Plan this one after all" : "Not planning this one today; move on"}
-                >
-                  {plan?.skipped ? "Unskip" : "Skip"}
-                </button>
-                <button onClick={() => go(-1)} disabled={i === 0} style={{ ...tbBtn, opacity: i === 0 ? 0.35 : 1 }} title="Previous ticker (←)">
-                  ‹
-                </button>
-                <span
-                  style={{ color: TH_CHART.axis, fontSize: 12, fontVariantNumeric: "tabular-nums" }}
-                  title="↑ ↓ or 1–6 switch timeframe · ← → next ticker"
-                >
-                  {i + 1} / {n}
-                </span>
-                <button
-                  onClick={() => go(1)}
-                  disabled={i === n - 1}
-                  style={{ ...tbBtn, opacity: i === n - 1 ? 0.35 : 1 }}
-                  title="Next ticker (→)"
-                >
-                  ›
-                </button>
-              </>
-            }
+            right={toolbarRight}
           />
         </div>
+        )}
       </div>
 
       {/* the deck, as a list on the right */}

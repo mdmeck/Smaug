@@ -218,6 +218,18 @@ animates on its own. Tried and dropped: a solid amber pill with a glow
 (shouted over the data), then a flat amber tint (dull). Keep them to one pair
 per page; every other control stays a `wbBtn` outline.
 
+**Several charts (`MultiChart`).** Chart's toolbar has Charts 1 | 2 | 4, kept in
+localStorage with what each shows. *One ticker* puts one name on several
+timeframes (1m + 5m; 1m, 5m, 15m, 1D). *Compare* fixes the watchlist's first
+Benchmark in the first chart, with names being watched in the rest, all on one
+timeframe, each with its RS (day change minus the benchmark's, hidden in
+replay). The active chart has a blue outline; the toolbar, drawing tools,
+timeframe keys, checklist and ticker list act on it. Indicators, the replay
+cutoff and the crosshair are shared. The plan header shrinks to one line; EDIT
+PLAN goes back to one chart. A chart here is a `SmaugChart` with `frame`, which
+moves its toolbars into the layout's slots. Charts of one ticker share one live
+poll (`liveFeed`) and one drawings list (`drawStore`).
+
 **One chart: `SmaugChart`.** Every price chart in the New UI is this
 component: a TradingView-style toolbar (title, `1W 1D 1h 15m 5m`, an
 *Indicators* menu with eye toggles, then a slot for the page's own buttons)
