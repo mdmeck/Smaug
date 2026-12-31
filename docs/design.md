@@ -246,6 +246,11 @@ charts the trader already uses. Conventions:
   new live candles (which re-create the chart) restore it instead of snapping
   back, and a "↺ Reset" button appears beside Auto to return to the mode's
   layout. Switching ticker, timeframe or Auto starts fresh.
+- A news strip sits under every `SmaugChart` toolbar (`NewsStrip`): the
+  day's red-folder (high-impact) econ prints from the latest
+  `daily_briefs.econ`, time in red, amber "in Nm" within 30 minutes, red
+  within 5, dimmed once past; and this ticker's earnings on the right when
+  they're within a week (scan's `next_earnings`, slot from the brief).
 - Every ticker's intraday chart has an **Entry** checklist (SPY-only at
   first; that hid it on a reload, which opens the first ticker) (`EntryChecklist`). On
   the Chart and Review pages it sits at the top of the right-hand panel,
