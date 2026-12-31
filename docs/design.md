@@ -251,7 +251,8 @@ charts the trader already uses. Conventions:
   `daily_briefs.econ`, time in red, amber "in Nm" within 30 minutes, red
   within 5, dimmed once past; and this ticker's earnings on the right when
   they're within a week (scan's `next_earnings`, slot from the brief), the
-  date dimmed when further out. The Chart header no longer carries it.
+  date dimmed when further out. On the Chart slide it is a line in the
+  header under the ticker instead (`inline`), not a strip on the chart.
 - The Chart slide's header is one line: ticker, price and day picker on the
   left, the plan's levels (Trend, Takeover, Support │ price │ Resistance,
   AI over YOU) beside them, wrapping under on a narrow window; then one row
