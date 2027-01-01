@@ -12993,10 +12993,15 @@ function useChartPrefs() {
 // Each bar is swapped for the full-market (SIP) one once it's 16 minutes old,
 // as early as Alpaca's free plan allows. Nothing is stored. Polls only while all of these hold: signed in (the function refuses
 // anyone else), the chart is on screen in a visible tab, and it's a market day
-// during premarket (every 60s) or regular hours (every 2s). Never after hours.
+// during premarket (every 60s) or regular hours (every 2s, slower for the charts
+// on the side in Compare). Never after hours.
 const LIVE_RTH_MS = 2000;
 const LIVE_PRE_MS = 60000;
 const LIVE_ERR_MS = 15000;
+// Compare shows up to four tickers, each its own poll. Yahoo is unofficial and
+// can throttle, so only the stock being watched runs at LIVE_RTH_MS.
+const LIVE_SIDE_MS = 10000; // the other stocks
+const LIVE_BENCH_MS = 15000; // the benchmark: a reference, not a trade
 // tags on live rows (index 6): IEX stand-ins vs full-market bars swapped in
 // once 16m old. Both are real trades, so cleanPrints leaves them alone.
 const LIVE_IEX = "iex";
@@ -13014,45 +13019,71 @@ const liveMaybeOpen = (sec) => {
   return !["Sat", "Sun"].includes(wd) && mins >= 240 && mins < 962;
 };
 
-// One poll per ticker however many charts show it: the first subscriber starts
-// it, the last one to leave stops it.
+// One poll per ticker however many charts show it, at the pace of the one that
+// wants it fastest (`ms`, regular hours only). The poll outlives its last
+// subscriber by a moment: changing pace re-subscribes, and restarting then would
+// blank the chart and re-read the whole session.
 const LIVE_OFF = { rows: null, status: "off", feed: "iex" };
+const LIVE_GRACE_MS = 1000;
 const liveFeeds = new Map();
 function liveFeed(ticker) {
   let f = liveFeeds.get(ticker);
   if (!f) {
-    const subs = new Set();
+    const subs = new Map(); // subscription -> [callback, ms]
+    const byPace = new Map(); // ms -> subscribe, kept so React sees the same function
     let state = LIVE_OFF;
-    let stop = null;
+    let run = null; // {stop, now} while polling
+    let ending = null;
+    const pace = () => Math.min(...[...subs.values()].map(([, ms]) => ms));
     f = {
       get: () => state,
-      subscribe: (cb) => {
-        subs.add(cb);
-        if (subs.size === 1)
-          stop = startLiveBars(ticker, (next) => {
-            state = next;
-            subs.forEach((x) => x());
+      at: (ms) => {
+        if (!byPace.has(ms))
+          byPace.set(ms, (cb) => {
+            const id = {};
+            const before = pace();
+            subs.set(id, [cb, ms]);
+            clearTimeout(ending);
+            if (!run)
+              run = startLiveBars(ticker, () => (subs.size ? pace() : LIVE_RTH_MS), (next) => {
+                state = next;
+                subs.forEach(([x]) => x());
+              });
+            // sped up: don't sit out the rest of the slower wait
+            else if (ms < before && ms < f.last) run.now();
+            f.last = pace();
+            return () => {
+              subs.delete(id);
+              if (subs.size) {
+                f.last = pace();
+                return;
+              }
+              clearTimeout(ending);
+              ending = setTimeout(() => {
+                run.stop();
+                run = null;
+                state = LIVE_OFF;
+              }, LIVE_GRACE_MS);
+            };
           });
-        return () => {
-          subs.delete(cb);
-          if (subs.size) return;
-          stop();
-          state = LIVE_OFF;
-        };
+        return byPace.get(ms);
       },
+      last: Infinity, // the pace in force, kept through a re-subscribe
     };
     liveFeeds.set(ticker, f);
   }
   return f;
 }
-const NO_FEED = { get: () => LIVE_OFF, subscribe: () => () => {} };
-function useLiveBars(ticker, enabled) {
+const NO_FEED = { get: () => LIVE_OFF, at: () => noSub };
+const noSub = () => () => {};
+function useLiveBars(ticker, enabled, ms = LIVE_RTH_MS) {
   const f = enabled && ticker ? liveFeed(ticker) : NO_FEED;
-  return useSyncExternalStore(f.subscribe, f.get);
+  return useSyncExternalStore(f.at(ms), f.get);
 }
 
-// polls one ticker, handing each new {rows, status, feed} to `emit`; returns stop()
-function startLiveBars(ticker, emit) {
+// polls one ticker every pace() ms in regular hours, handing each new
+// {rows, status, feed} to `emit`
+function startLiveBars(ticker, pace, emit) {
   const byTime = new Map(); // minute -> [t, o, h, l, c, v], IEX
   const sipByTime = new Map(); // the same minute from the full market, once 16m old
   let since = null; // first minute without a completed bar
@@ -13112,7 +13143,7 @@ function startLiveBars(ticker, emit) {
       if (now < s.pre) return later((s.pre - now) * 1000), publish("off");
       if (now < s.open) return later(Math.min(LIVE_PRE_MS, (s.open - now) * 1000 + 500)), publish("pre");
       // one last poll just after the close picks up the final minute
-      if (now < s.close + 90) return later(now < s.close ? LIVE_RTH_MS : (s.close + 90 - now) * 1000), publish("live");
+      if (now < s.close + 90) return later(now < s.close ? pace() : (s.close + 90 - now) * 1000), publish("live");
       publish("closed");
     } catch (e) {
       if (stopped) return;
@@ -13131,10 +13162,18 @@ function startLiveBars(ticker, emit) {
   };
   document.addEventListener("visibilitychange", onVis);
   poll();
-  return () => {
-    stopped = true;
-    clearTimeout(timer);
-    document.removeEventListener("visibilitychange", onVis);
+  return {
+    // skip the wait; a poll already in flight is as good
+    now: () => {
+      if (!timer) return;
+      clearTimeout(timer);
+      poll();
+    },
+    stop: () => {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVis);
+    },
   };
 }
 
@@ -13787,7 +13826,7 @@ function SmaugChart({
   checklistEl = null, // a DOM node in the page's side panel: the checklist renders there instead of over the chart
   // One chart of the multi-chart layout (MultiChart). Its toolbars and checklist
   // aren't drawn on it: the active chart puts them in the layout's shared slots.
-  // {active, toolbarEl, drawEl, tool, setTool, replay, sync, indH}
+  // {active, toolbarEl, drawEl, tool, setTool, replay, sync, indH, liveMs}
   frame = null,
 }) {
   const prefs = useChartPrefs();
@@ -13797,7 +13836,7 @@ function SmaugChart({
   const toggleInd = onToggleInd ?? prefs.toggleInd;
   const [menu, setMenu] = useState(false);
   // today's chart (no focus day) runs live; a reviewed day is history
-  const live = useLiveBars(ticker, !focusDate && !!storedBars);
+  const live = useLiveBars(ticker, !focusDate && !!storedBars, frame?.liveMs);
   const drawings = useDrawings(ticker);
   const redFolder = useRedFolder();
   const [ownTool, setOwnTool] = useState("cursor");
@@ -14597,8 +14636,8 @@ function LayoutSwitch({ layout }) {
 // The plan, on one line: with several charts up the height goes to them. Your
 // level where you've set one, else the AI's, dimmer (as on the chart, where
 // yours are solid and the AI's dashed).
-function MultiHead({ item, snap, plan, sugg, dayPicker, onEdit }) {
-  const q = paneQuote(snap, useLiveBars(item.ticker, true), etToday());
+function MultiHead({ item, snap, plan, sugg, dayPicker, onEdit, liveMs }) {
+  const q = paneQuote(snap, useLiveBars(item.ticker, true, liveMs), etToday());
   const level = (f) => {
     const mine = plan?.[f];
     const v = mine != null ? Number(mine).toFixed(2) : sugg[f];
@@ -14663,6 +14702,12 @@ function MultiChart({ panes, compare, benchTicker, active, onActivate, order, sn
   const [sync] = useState(() => new Set()); // the charts whose crosshairs move together
   const n = panes.length > 2 ? 4 : 2;
   const rows = n / 2;
+  // Compare's fast chart: the active stock, or the last one when the benchmark
+  // is clicked, so looking at the benchmark never slows the trade
+  const lastStock = useRef(1);
+  if (active > 0) lastStock.current = active;
+  const fast = Math.min(lastStock.current, panes.length - 1);
+  const liveMs = (k) => (!compare || k === fast ? LIVE_RTH_MS : k === 0 ? LIVE_BENCH_MS : LIVE_SIDE_MS);
 
   // fill the window below the toolbar, like the single chart
   const gridRef = useRef(null);
@@ -14718,7 +14763,7 @@ function MultiChart({ panes, compare, benchTicker, active, onActivate, order, sn
               onTicker={(v) => onTicker(k, v)}
               checklistEl={checklistEl}
               right={right}
-              frame={{ active: k === active, toolbarEl, drawEl, tool, setTool, replay, sync, indH }}
+              frame={{ active: k === active, toolbarEl, drawEl, tool, setTool, replay, sync, indH, liveMs: liveMs(k) }}
             />
           ))}
         </div>
@@ -14732,8 +14777,8 @@ function ChartPane({ pane, compare, bench, benchTicker, isActive, onActivate, or
   const snap = snaps[ticker] || null;
   const stored = charts[ticker]?.bars;
   const today = etToday();
-  const feed = useLiveBars(ticker, !!stored);
-  const benchFeed = useLiveBars(benchTicker, compare && !!charts[benchTicker]?.bars);
+  const feed = useLiveBars(ticker, !!stored, frame.liveMs);
+  const benchFeed = useLiveBars(benchTicker, compare && !!charts[benchTicker]?.bars, LIVE_BENCH_MS);
   const sugg = useMemo(() => thSuggest(snap), [snap]);
   const draft = useMemo(() => thToDraft(plan), [plan]);
   // a replay shows only what was known then, so today's price and RS go away
@@ -15086,7 +15131,7 @@ function WatchlistSlides({ dayPicker, onReview }) {
       >
         {/* slide header: ticker and the plan's levels on one line, the read under them */}
         {multi ? (
-          <MultiHead item={item} snap={snap} plan={plan} sugg={sugg} dayPicker={dayPicker} onEdit={() => layout.setN(1)} />
+          <MultiHead item={item} snap={snap} plan={plan} sugg={sugg} dayPicker={dayPicker} onEdit={() => layout.setN(1)} liveMs={compare && act === 0 ? LIVE_BENCH_MS : LIVE_RTH_MS} />
         ) : (
         <div style={{ padding: "14px 20px 10px" }}>
           <ThPlanStrip
