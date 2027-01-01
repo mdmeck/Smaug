@@ -223,7 +223,7 @@ localStorage with what each shows. *One ticker* puts one name on several
 timeframes (1m + 5m; 1m, 5m, 15m, 1D). *Compare* fixes the watchlist's first
 Benchmark in the first chart, with names being watched in the rest, all on one
 timeframe, each with its RS (day change minus the benchmark's, hidden in
-replay). The active chart has a blue outline; the toolbar, drawing tools,
+replay). The active chart has an amber outline (`selEdge`); the toolbar, drawing tools,
 timeframe keys, checklist and ticker list act on it. Indicators, the replay
 cutoff and the crosshair are shared. The plan header shrinks to one line; EDIT
 PLAN goes back to one chart. A chart here is a `SmaugChart` with `frame`, which
@@ -363,6 +363,12 @@ row or cell with an AI tag; an empty input shows only `—`.
 chart. Where the trader saved no level, it shows that morning's AI level
 tagged AI.
 
+**Selection is amber, never blue** (Dec 2026; the trader found blue abrasive and
+off theme). The selected or open row gets the sidebar's treatment, a `selEdge`
+bar over a `selBg` wash with its text left in `ink`; the active chart and an open
+panel get a `selEdge` outline. The current ticker's name in a page header is
+`ink`. `blue` stays a data color: tickers in tables, Long, ordinary econ events.
+
 ## Contrast
 
 Measured against WCAG 2 (4.5:1 for body text, 3:1 for text 18px+ or bold
@@ -382,7 +388,7 @@ items (3.6) short, and these values replaced them:
 | Chg/RS at the smallest move (red at 0.78 opacity) | 4.5 | fade floor was 0.4 |
 | sparklines at the smallest move (0.55 opacity) | ~3 | graphics, so 3:1 |
 | chart `axis` `#9598a1` on `#1a1b1f` | 6.0 | was TradingView's `#787b86` |
-| chart `active` `#5b8cff` (selected timeframe) | 5.4 | was `#2962ff`; the MACD line keeps it |
+| chart `active` (`amber`: Next, sliders) | ~7 | was `#5b8cff`, dropped with the other blue selections |
 | AI value at the farthest rung (`muted` at 0.7, on `sunken`) | 6.3 | v2 strip and panel AI rows |
 | old UI `T.faint` `#8F8F8F` on `T.bg` | 5.7 | was `#6E6E6E` |
 
