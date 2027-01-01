@@ -14408,11 +14408,16 @@ function TvLink({ ticker }) {
 }
 
 // Size a SmaugChart to what's left of the window below `ref`, panes included
-// (Chart and Review). Returns [ref for the chart's wrapper, height].
+// (Chart and Review), so the time axis sits just above the page's 12px bottom
+// padding. What sits above the plot (the toolbar, which wraps to two rows when
+// narrow, and any notice line) is measured, not assumed: the wrapper's height
+// less the plot height it was given. Returns [ref for the chart's wrapper, height].
 function useFitChartHeight(inds) {
   const ref = useRef(null);
   const [vh, setVh] = useState(() => window.innerHeight);
   const [top, setTop] = useState(260);
+  const [extra, setExtra] = useState(62); // wrapper height beyond the plot
+  const plotRef = useRef(0);
   useEffect(() => {
     let t;
     const onResize = () => {
@@ -14427,10 +14432,21 @@ function useFitChartHeight(inds) {
   }, []);
   useLayoutEffect(() => {
     const el = ref.current;
-    if (el) setTop(Math.round(el.getBoundingClientRect().top + window.scrollY));
+    if (!el) return;
+    const measure = () => {
+      setTop(Math.round(el.getBoundingClientRect().top + window.scrollY));
+      if (plotRef.current) setExtra(Math.max(0, Math.round(el.offsetHeight - plotRef.current)));
+    };
+    measure();
+    // the toolbar wraps and notices come and go inside the chart
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
   });
   const paneCount = inds.filter((k) => TH_PANE_INDS.has(k)).length;
-  return [ref, Math.max(SLIDE_CHART_MIN, vh - top - 62 - paneCount * TH_PANE_HEIGHT)];
+  const h = Math.max(SLIDE_CHART_MIN, vh - top - 12 - extra - paneCount * TH_PANE_HEIGHT);
+  plotRef.current = h + paneCount * TH_PANE_HEIGHT;
+  return [ref, h];
 }
 
 // Days with something to review: plan days and trade days, newest first
